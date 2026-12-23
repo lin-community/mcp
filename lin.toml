@@ -1,8 +1,8 @@
 [package]
 name = "mcp"
-version = "0.1.0"
+version = "0.1.1"
 entry = "src"
-lin = ">=0.20.0"
+lin = ">=0.21.0"
 description = "Pure-Lin Model Context Protocol (MCP) SDK: Sans-IO JSON-RPC 2.0 core, McpServer/McpClient, stdio framing, Streamable HTTP/SSE, strict schema checks."
 description_zh = "纯 Lin MCP SDK：Sans-IO JSON-RPC 2.0、Server/Client、stdio/HTTP-SSE 与严格 schema 校验。"
 license = "Apache-2.0"
