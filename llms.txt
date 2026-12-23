@@ -1,0 +1,96 @@
+# mcp 0.1.0 — AI Quick Reference (llms.txt)
+
+> Pure-Lin Model Context Protocol (MCP) SDK: Sans-IO JSON-RPC 2.0 core, `McpServer`/`McpClient`, stdio NDJSON framing, Streamable HTTP/SSE, and strict JSON Schema checks.
+
+- Package: `lin-community/mcp` `0.1.0` (`lin >=0.20.0`, validated on `0.20.2`); `entry = "src"`; pure Lin (zero FFI).
+- `lin.toml` dependencies (**CRITICAL alias: `json_schema`, NOT `json-schema`**):
+  ```toml
+  [dependencies]
+  "lin-community/mcp" = ">=0.1.0"
+  json_schema = { pkg = "lin-community/json-schema", version = ">=0.1.0" }
+  ```
+- Constants: `VERSION = "0.1.0"`, `PROTOCOL_VERSION_2025_03_26 = "2025-03-26"`, `PROTOCOL_VERSION_2025_06_18 = "2025-06-18"`, `LATEST_PROTOCOL_VERSION = "2025-06-18"`.
+- Gates: `stdio.lin` (`HAS_PROCESS`), `http.lin` (`HAS_NET`); JSON-RPC core, `McpServer`, `McpClient`, and types are pure Sans-IO.
+
+## Errors, Limits & Core Types
+- Codes: `ERR_PARSE = -32700`, `ERR_INVALID_REQUEST = -32600`, `ERR_METHOD_NOT_FOUND = -32601`, `ERR_INVALID_PARAMS = -32602`, `ERR_INTERNAL = -32603`.
+- `enum McpErrorKind { ParseError InvalidRequest MethodNotFound InvalidParams InternalError LimitExceeded InvalidConfig AlreadyExists NotFound Closed Io }`
+  - `JsonRpcCodeFor(kind) -> I64`: `LimitExceeded -> -32600`; `AlreadyExists|NotFound -> -32602`; `InvalidConfig|Closed|Io -> -32603`.
+- `struct McpError { pub kind: McpErrorKind; pub message: String; pub detail: String = "" }` — `.New(kind, msg)`, `.WithDetail(kind, msg, detail)`.
+- `struct McpLimits { maxMessageBytes: 4194304; maxTools: 256; maxResources: 512; maxPrompts: 256; maxPendingRequests: 256 }` — `.Default()`, `ValidateLimits(limits)`.
+- `struct Implementation { pub name: String; pub version: String }`
+- `struct ServerOptions { name: "lin-mcp-server"; version: "0.1.0"; instructions: ""; exposeInternalErrors: false; limits: McpLimits }`
+- `struct ClientOptions { name: "lin-mcp-client"; version: "0.1.0"; protocolVersion: "2025-06-18"; limits: McpLimits }`
+- `enum JsonRpcId { Int(I64) Str(String) Null }` (`.Key()`, `.ToJson()`, `.ToString()`).
+- `struct ContentBlock { kind: "text"; text: String }` (`.Text(text)`).
+- `struct ToolResult { content: List[ContentBlock] = []; isError: Bool = false; structuredContent: ?json.JsonValue = .None }` — `.Text(text)`, `.Error(text)`.
+- `type ToolHandler = (json.JsonValue) -> ToolResult ! McpError`, `type ResourceHandler = (String) -> ResourceContent ! McpError`, `type PromptHandler = (Map[String, String]) -> PromptResult ! McpError`.
+- Builders: `NewTool(name, description, inputSchemaJson) -> ToolDef`, `NewResource(uri, name, description, mimeType) -> ResourceDef`, `NewPromptArgument(name, description, required) -> PromptArgument`, `NewPrompt(name, description, arguments) -> PromptDef`, `ResourceContent.Text(uri, mimeType, text)`, `PromptResult.UserText(description, text)`.
+
+## `McpServer`, `McpClient` & JSON-RPC
+- `enum SessionState { Uninitialized InitReceived Ready }`
+- `McpServer`: `.New(info: Implementation, limits: McpLimits)`, `.NewWith(opts: ServerOptions) ! McpError`, `.RegisterTool(spec, handler) ! McpError`, `.RegisterResource(spec, handler) ! McpError`, `.RegisterPrompt(spec, handler) ! McpError`, `.Limits()`, `.ExposeInternalErrors()`, `.State()`, `.ToolCount()`, `.ResourceCount()`, `.PromptCount()`, `.HandleMessage(raw: String) -> ?String`, `.HandleMessageChecked(raw: String) -> ?String ! McpError`.
+- `McpClient`: `.New()`, `.NewWith(opts: ClientOptions) ! McpError`, `.Request(method, params)`, `.Notify(method, params)`, `.InitializeRequest()`, `.InitializedNotification()`, `.PingRequest()`, `.ListToolsRequest()`, `.CallToolRequest(name, args: json.JsonValue)`, `.ListResourcesRequest()`, `.ReadResourceRequest(uri)`, `.ListPromptsRequest()`, `.GetPromptRequest(name, args: Map[String, String])`, `.HandleMessage(raw) -> ClientOutcome ! McpError`, `.PendingCount()`, `.ClearPending()`, `.PeekNextId()`.
+- `struct ClientOutcome { responses: List[RpcResponse]; serverRequests: List[RpcIncomingRequest]; notifications: List[RpcNotification]; invalidCount: I64; unmatched: I64 }`.
+- Sans-IO JSON-RPC (`src/jsonrpc.lin`): `ValidateMessageSize`, `ParseJsonRpcId`, `ParseJsonRpcMessageValue`, `ParseDocument(raw, limits)` (rejects duplicate keys, `maxDepth: 128`, empty batch `[]`), `EncodeResultResponse`, `EncodeErrorWithData`, `EncodeErrorResponse(id, err, exposeInternal)`, `EncodeRequest`, `EncodeNotification`, `EncodeBatchResponses`.
+
+## Transports: `stdio` & Streamable HTTP/SSE
+- `stdio.lin` (`@file:When(BuildTarget.HAS_PROCESS)`):
+  - `enum StdioFrame { Message(String) LimitExceeded InvalidUtf8 }`
+  - `StdioFramer`: `.New()`, `.NewWith(maxMessageBytes) ! McpError`, `.Feed(var self, chunk: Slice[U8]) -> List[StdioFrame]`, `.Flush(var self) -> List[StdioFrame]`, `.Reset(var self)`.
+  - `EncodeStdioMessage(msg, limits) -> String ! McpError` (enforces size + rejects `\r`/`\n`), `ServeStdio(server: McpServer) -> Unit ! McpError`.
+- `http.lin` (`@file:When(BuildTarget.HAS_NET)`):
+  - `struct HttpAdapterOptions { endpointPath: String = "/mcp"; allowedOrigins: List[String] = []; exposeInternalErrors: Bool = false }`
+  - `struct HttpRequest { method: "POST"; path: "/mcp"; headers: Map[String, String] = [:]; body: "" }`, `struct HttpResponse { status: 200; headers: Map[String, String] = [:]; body: "" }`.
+  - `HttpAdapter`: `.New()`, `.NewWith(opts)`, `.Options()`, `.Handle(server, req: HttpRequest) -> HttpResponse`, `.HandleStd(server, req: http.Request) -> http.Response`.
+  - Helpers: `ParseOriginHost`, `IsLoopbackOrigin`, `IsOriginAllowed`, `NormalizePath`, `FormatSseMessage`, `FormatSseBody`.
+
+## Security, Protocol & Gotcha Rules
+- **Zero stdout logs (stdio)**: `ServeStdio` writes **ONLY** newline-terminated JSON-RPC frames to stdout (`os.WriteStdout` + `FlushStdout`). Never call `Println` or emit debug logs on stdout — send fatal errors to `os.WriteStderr`.
+- **`McpServer` lock held across handlers**: unlike `agent.ToolRegistry.Call`, `HandleMessage`/`HandleMessageChecked` hold `self.lock` **during handler execution** — handlers MUST NOT call back into the same `McpServer` (deadlock).
+- **Session lifecycle**: `Uninitialized` -> `initialize` request -> `InitReceived` -> `notifications/initialized` notification -> `Ready`. `tools/*`, `resources/*`, `prompts/*` before `Ready` return `-32600`; duplicate `initialize` or `notifications/initialized` as a request return `-32600`; `ping` is allowed in any state.
+- **Schema & panic safety**: `RegisterTool` precompiles with `json_schema.CompileValue`; `tools/call` validates `arguments` (defaulting absent to `{}`) before `recover { handler(args) }`. Invalid args -> `-32602`; panics -> `.InternalError` (masked when `exposeInternalErrors == false`).
+- **HTTP check order (`HttpAdapter.Handle`)**: (1) `Origin` absent OK, else loopback (`localhost`/`127.0.0.1`/`[::1]`/`::1`, `http`/`https`) or exact CI match in `allowedOrigins` -> else `403`; (2) `OPTIONS` -> `204`; (3) non-`POST` (incl. `GET`) -> `405`; (4) path mismatch -> `404`; (5) `Content-Type` not `application/json*` -> `415`; (6) body `> maxMessageBytes` -> `413`; (7) notification-only -> `202`; (8) SSE (`text/event-stream`) **only** when `Accept` contains `text/event-stream` **without** `application/json`, else `200 application/json`. No `Mcp-Session-Id` or automatic CORS headers.
+- **`--race` note**: `src/stress_test.lin` omits regex `pattern` in its race schema due to `#ISSUE-062`.
+
+## Quick Recipes
+
+### 1. Minimal `stdio` Server (Zero Stdout Logs)
+```lin
+import mcp
+import std.json
+import std.os
+
+fun AddHandler(args: json.JsonValue) -> mcp.ToolResult ! mcp.McpError {
+	let m = match args {
+		.Obj(mm) => mm
+		_ => return .Err(mcp.McpError.New(.InvalidParams, "arguments must be an object"))
+	}
+	let a = match m.Get("a") { .Some(.Int(n)) => n; _ => 0 }
+	let b = match m.Get("b") { .Some(.Int(n)) => n; _ => 0 }
+	.Ok(mcp.ToolResult.Text((a + b).ToString()))
+}
+
+pub fun Main() -> I64 {
+	let server = mcp.McpServer.New(mcp.Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, mcp.McpLimits.Default())
+	let schema = "{\"type\":\"object\",\"required\":[\"a\",\"b\"],\"properties\":{\"a\":{\"type\":\"integer\"},\"b\":{\"type\":\"integer\"}},\"additionalProperties\":false}"
+	match server.RegisterTool(mcp.NewTool("add", "Add two integers", schema), AddHandler) {
+		.Ok(_) => {}
+		.Err(e) => { os.WriteStderr("register failed: " + e.ToString() + "\n"); return 1 }
+	}
+	match mcp.ServeStdio(server) {
+		.Ok(_) => 0
+		.Err(e) => { os.WriteStderr("stdio failed: " + e.ToString() + "\n"); 1 }
+	}
+}
+```
+
+### 2. Mount Streamable HTTP/SSE on `std.http.Server`
+```lin
+import mcp
+import std.http
+
+let adapter = mcp.HttpAdapter.New() // endpoint "/mcp", loopback Origin policy
+let handler = (req: http.Request) => adapter.HandleStd(server, req)
+// srv.Serve(handler)
+```
