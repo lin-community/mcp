@@ -1,0 +1,411 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.json
+import std.strings
+import std.testing
+
+const ADV_INIT: String = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"adv\",\"version\":\"1\"}}}"
+const ADV_NOTIF: String = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+
+fun AdvEmptyJsonList() -> List[json.JsonValue] {
+	let xs: List[json.JsonValue] = []
+	xs
+}
+
+fun AdvReplyMap(t: ^testing.Test, reply: ?String) -> Map[String, json.JsonValue] {
+	let raw = match reply {
+		.Some(s) => s
+		.None => {
+			t.Fail("expected reply, got none")
+			return [:]
+		}
+	}
+	match json.Parse(raw) {
+		.Ok(.Obj(m)) => m
+		.Ok(_) => {
+			t.Fail("reply must be a JSON object")
+			[:]
+		}
+		.Err(e) => {
+			t.Fail("reply invalid JSON: " + e.ToString())
+			[:]
+		}
+	}
+}
+
+fun AdvReplyList(t: ^testing.Test, reply: ?String) -> List[json.JsonValue] {
+	let raw = match reply {
+		.Some(s) => s
+		.None => {
+			t.Fail("expected reply, got none")
+			return AdvEmptyJsonList()
+		}
+	}
+	match json.Parse(raw) {
+		.Ok(.Arr(items)) => items
+		_ => {
+			t.Fail("reply must be a JSON array")
+			AdvEmptyJsonList()
+		}
+	}
+}
+
+fun AdvErrorCode(m: Map[String, json.JsonValue]) -> I64 {
+	match m.Get("error") {
+		.Some(.Obj(em)) => {
+			match em.Get("code") {
+				.Some(.Int(c)) => c
+				_ => -9999
+			}
+		}
+		_ => -9999
+	}
+}
+
+fun AdvErrorKind(m: Map[String, json.JsonValue]) -> String {
+	match m.Get("error") {
+		.Some(.Obj(em)) => {
+			match em.Get("data") {
+				.Some(.Obj(dm)) => {
+					match dm.Get("kind") {
+						.Some(.Str(s)) => s
+						_ => ""
+					}
+				}
+				_ => ""
+			}
+		}
+		_ => ""
+	}
+}
+
+fun AdvErrorText(t: ^testing.Test, reply: ?String) -> String {
+	let raw = match reply {
+		.Some(s) => s
+		.None => ""
+	}
+	raw
+}
+
+fun AdvPanicHandler(args: json.JsonValue) -> ToolResult ! McpError {
+	_ = args
+	panic "panic-secret-marker"
+}
+
+fun AdvReadyServer(t: ^testing.Test) -> McpServer {
+	let server = McpServer.New(Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, McpLimits.Default())
+	let schema = "{\"type\":\"object\",\"required\":[\"name\",\"count\"],\"properties\":{\"name\":{\"type\":\"string\",\"minLength\":2,\"maxLength\":20},\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10}},\"additionalProperties\":false}"
+	let handler: ToolHandler = (args) => { .Ok(ToolResult.Text("handled:" + args.Stringify().Len().ToString())) }
+	t.AssertOk(server.RegisterTool(NewTool("guarded", "Guarded tool", schema), handler))
+	let rhandler: ResourceHandler = (uri) => { .Ok(ResourceContent.Text(uri, "text/plain", "res")) }
+	t.AssertOk(server.RegisterResource(NewResource("docs://adv", "Adv", "Adv resource", "text/plain"), rhandler))
+	let pargs: List[PromptArgument] = [NewPromptArgument("topic", "Topic", true)]
+	let phandler: PromptHandler = (args) => {
+		let topic = args.GetOr("topic", "")
+		.Ok(PromptResult.UserText("adv prompt", "topic=" + topic))
+	}
+	t.AssertOk(server.RegisterPrompt(NewPrompt("ask", "Adv prompt", pargs), phandler))
+	let initResp = AdvReplyMap(t, server.HandleMessage(ADV_INIT))
+	t.Assert(AdvErrorCode(initResp) == -9999, "initialize must succeed")
+	match server.HandleMessage(ADV_NOTIF) {
+		.None => {}
+		.Some(_) => t.Fail("initialized notification must not reply")
+	}
+	server
+}
+
+@Test
+fun TestAdversarialPreInitializeAndMethodGating(t: ^testing.Test) {
+	let server = McpServer.New(Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, McpLimits.Default())
+	let methods: List[String] = ["tools/list", "tools/call", "resources/list", "resources/read", "prompts/list", "prompts/get"]
+	var i = 0
+	for i < methods.Len() {
+		let raw = "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"" + methods[i] + "\",\"params\":{}}"
+		let m = AdvReplyMap(t, server.HandleMessage(raw))
+		t.Equal(AdvErrorCode(m), -32600, "business method before initialize must be rejected: " + methods[i])
+		i += 1
+	}
+	// ping is allowed before initialize.
+	let ping = AdvReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"ping\"}"))
+	t.Assert(AdvErrorCode(ping) == -9999, "ping must be allowed before initialize")
+	// initialize with missing protocolVersion
+	let badInit = AdvReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}"))
+	t.Equal(AdvErrorCode(badInit), -32602)
+	// valid initialize then duplicate initialize rejected
+	let okInit = AdvReplyMap(t, server.HandleMessage(ADV_INIT))
+	t.Assert(AdvErrorCode(okInit) == -9999, "initialize must succeed")
+	let dupInit = AdvReplyMap(t, server.HandleMessage(ADV_INIT))
+	t.Equal(AdvErrorCode(dupInit), -32600)
+	// initialized notification sent as a request is rejected
+	let notifAsReq = AdvReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"notifications/initialized\"}"))
+	t.Equal(AdvErrorCode(notifAsReq), -32600)
+	// unknown method after ready
+	match server.HandleMessage(ADV_NOTIF) {
+		.None => {}
+		.Some(_) => t.Fail("initialized notification must not reply")
+	}
+	let unknown = AdvReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"does/not/exist\"}"))
+	t.Equal(AdvErrorCode(unknown), -32601)
+}
+
+@Test
+fun TestAdversarialInvalidJsonAndFraming(t: ^testing.Test) {
+	let server = AdvReadyServer(t)
+	let badJson: List[String] = ["{\"jsonrpc\":", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"} trailing", "{\"jsonrpc\":\"2.0\",\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",}", "not json at all"]
+	var i = 0
+	for i < badJson.Len() {
+		let m = AdvReplyMap(t, server.HandleMessage(badJson[i]))
+		t.Equal(AdvErrorCode(m), -32700, "invalid JSON must be Parse error: " + badJson[i])
+		i += 1
+	}
+	// Structurally valid JSON but invalid JSON-RPC requests.
+	let invalidReqs: List[String] = ["42", "[]", "{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"ping\"}", "{\"jsonrpc\":\"2.0\",\"id\":1}", "{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"ping\"}", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":5}", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"result\":{}}"]
+	i = 0
+	for i < invalidReqs.Len() {
+		let m = AdvReplyMap(t, server.HandleMessage(invalidReqs[i]))
+		t.Equal(AdvErrorCode(m), -32600, "invalid request must be -32600: " + invalidReqs[i])
+		i += 1
+	}
+	// Batch with one invalid entry and one valid request returns per-entry responses.
+	let batch = "[1,{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}]"
+	let arr = AdvReplyList(t, server.HandleMessage(batch))
+	t.Equal(arr.Len(), 2)
+	match arr[0] {
+		.Obj(m) => t.Equal(AdvErrorCode(m), -32600)
+		_ => t.Fail("invalid batch entry must produce error object")
+	}
+	match arr[1] {
+		.Obj(m) => {
+			t.Assert(m.Has("result"), "valid batch request must produce result")
+		}
+		_ => t.Fail("valid batch response must be object")
+	}
+	// Invalid UTF-8 bytes are rejected by JSON parser (invalid JSON).
+	let badUtf8 = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"x\":\"\xFF\"}}"
+	let badUtf8Reply = AdvReplyMap(t, server.HandleMessage(badUtf8))
+	t.Assert(AdvErrorCode(badUtf8Reply) == -32700 || AdvErrorCode(badUtf8Reply) == -32600, "invalid UTF-8 must be rejected")
+}
+
+@Test
+fun TestAdversarialUnknownToolAndSchemaGuard(t: ^testing.Test) {
+	let server = McpServer.New(Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, McpLimits.Default())
+	let counter = box (0 as I64)
+	let schema = "{\"type\":\"object\",\"required\":[\"name\",\"count\"],\"properties\":{\"name\":{\"type\":\"string\",\"minLength\":2,\"maxLength\":20},\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10}},\"additionalProperties\":false}"
+	let handler: ToolHandler = (args) => {
+		*counter = *counter + 1
+		.Ok(ToolResult.Text(args.Stringify()))
+	}
+	t.AssertOk(server.RegisterTool(NewTool("guarded", "Guarded", schema), handler))
+	let initResp = AdvReplyMap(t, server.HandleMessage(ADV_INIT))
+	t.Assert(AdvErrorCode(initResp) == -9999, "init must succeed")
+	match server.HandleMessage(ADV_NOTIF) {
+		.None => {}
+		.Some(_) => t.Fail("init notif must not reply")
+	}
+	// Unknown tool
+	let unknown = AdvReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"nope\",\"arguments\":{}}}"))
+	t.Equal(AdvErrorCode(unknown), -32602)
+	t.Equal(*counter, 0)
+	// Malicious arguments failing inputSchema must be blocked before handler invocation.
+	let badArgs: List[String] = ["{}", "{\"name\":\"a\",\"count\":1}", "{\"name\":\"ok\",\"count\":0}", "{\"name\":\"ok\",\"count\":999}", "{\"name\":\"ok\",\"count\":\"1\"}", "{\"name\":\"ok\",\"count\":1,\"extra\":true}", "{\"name\":\"ok\",\"count\":1.5}"]
+	var i = 0
+	for i < badArgs.Len() {
+		let raw = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"guarded\",\"arguments\":" + badArgs[i] + "}}"
+		let m = AdvReplyMap(t, server.HandleMessage(raw))
+		t.Equal(AdvErrorCode(m), -32602, "bad arguments must be -32602: " + badArgs[i])
+		t.Equal(*counter, 0, "handler must not run for invalid arguments: " + badArgs[i])
+		i += 1
+	}
+	// Non-object arguments and missing tool name are also invalid params.
+	let scalarArgs = AdvReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"guarded\",\"arguments\":[]}}"))
+	t.Equal(AdvErrorCode(scalarArgs), -32602)
+	let missingName = AdvReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"arguments\":{\"name\":\"ok\",\"count\":1}}}"))
+	t.Equal(AdvErrorCode(missingName), -32602)
+	// Valid arguments pass schema validation and invoke the handler once.
+	let ok = AdvReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"guarded\",\"arguments\":{\"name\":\"ok\",\"count\":3}}}"))
+	t.Assert(AdvErrorCode(ok) == -9999, "valid arguments must pass")
+	t.Equal(*counter, 1)
+}
+
+@Test
+fun TestAdversarialMessageSizeLimit(t: ^testing.Test) {
+	let limits = McpLimits{ maxMessageBytes: 128 }
+	let server = t.AssertOk(McpServer.NewWith(ServerOptions{ limits: limits }))
+	let ok = ValidateMessageSize("1234567890", McpLimits{ maxMessageBytes: 10 })
+	match ok {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("exact maxMessageBytes must pass: " + e.ToString())
+	}
+	match ValidateMessageSize("12345678901", McpLimits{ maxMessageBytes: 10 }) {
+		.Ok(_) => t.Fail("maxMessageBytes+1 must fail")
+		.Err(e) => t.Equal(e.kind.ToString(), "LimitExceeded")
+	}
+	var big = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"pad\":\""
+	var k = 0
+	for k < 200 {
+		big = big + "x"
+		k += 1
+	}
+	big = big + "\"}}"
+	t.Assert(big.Len() > 128, "oversized payload must exceed limit")
+	let m = AdvReplyMap(t, server.HandleMessage(big))
+	t.Equal(AdvErrorCode(m), -32600)
+	t.Equal(AdvErrorKind(m), "LimitExceeded")
+	match server.HandleMessageChecked(big) {
+		.Ok(_) => t.Fail("checked oversized must return Err")
+		.Err(e) => t.Equal(e.kind.ToString(), "LimitExceeded")
+	}
+	// Exact-limit message is parsed normally (128-byte invalid JSON gives Parse error, not LimitExceeded).
+	var exact = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"pad\":\""
+	var padLen = 128 - exact.Len() - 2
+	t.Assert(padLen > 0, "padding calculation must be positive")
+	k = 0
+	for k < padLen {
+		exact = exact + "x"
+		k += 1
+	}
+	exact = exact + "\"}"
+	t.Equal(exact.Len(), 128)
+	let exactResp = AdvReplyMap(t, server.HandleMessage(exact))
+	t.Assert(AdvErrorCode(exactResp) != -32600 || AdvErrorKind(exactResp) != "LimitExceeded", "exact limit must not trip LimitExceeded")
+}
+
+@Test
+fun TestAdversarialRegistrationBudgets(t: ^testing.Test) {
+	let server = t.AssertOk(McpServer.NewWith(ServerOptions{ limits: McpLimits{ maxTools: 2; maxResources: 1; maxPrompts: 1 } }))
+	let h: ToolHandler = (args) => { .Ok(ToolResult.Text(args.Stringify())) }
+	t.AssertOk(server.RegisterTool(NewTool("t1", "one", "{\"type\":\"object\"}"), h))
+	t.AssertOk(server.RegisterTool(NewTool("t2", "two", "{\"type\":\"object\"}"), h))
+	match server.RegisterTool(NewTool("t3", "three", "{\"type\":\"object\"}"), h) {
+		.Ok(_) => t.Fail("maxTools must reject third tool")
+		.Err(e) => t.Equal(e.kind.ToString(), "LimitExceeded")
+	}
+	match server.RegisterTool(NewTool("t1", "dup", "{\"type\":\"object\"}"), h) {
+		.Ok(_) => t.Fail("duplicate tool must be rejected")
+		.Err(e) => t.Equal(e.kind.ToString(), "AlreadyExists")
+	}
+	let fresh = McpServer.New(Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, McpLimits.Default())
+	match fresh.RegisterTool(NewTool("bad-schema", "bad", "{\"type\":42}"), h) {
+		.Ok(_) => t.Fail("invalid schema must be rejected")
+		.Err(e) => t.Equal(e.kind.ToString(), "InvalidConfig")
+	}
+	match fresh.RegisterTool(NewTool("bad name", "bad", "{\"type\":\"object\"}"), h) {
+		.Ok(_) => t.Fail("invalid tool name must be rejected")
+		.Err(e) => t.Equal(e.kind.ToString(), "InvalidParams")
+	}
+	let rh: ResourceHandler = (uri) => { .Ok(ResourceContent.Text(uri, "text/plain", "x")) }
+	t.AssertOk(server.RegisterResource(NewResource("docs://1", "One", "", "text/plain"), rh))
+	match server.RegisterResource(NewResource("docs://2", "Two", "", "text/plain"), rh) {
+		.Ok(_) => t.Fail("maxResources must reject second resource")
+		.Err(e) => t.Equal(e.kind.ToString(), "LimitExceeded")
+	}
+	let ph: PromptHandler = (args) => {
+		_ = args
+		.Ok(PromptResult.UserText("d", "m"))
+	}
+	t.AssertOk(server.RegisterPrompt(NewPrompt("p1", "one", []), ph))
+	match server.RegisterPrompt(NewPrompt("p2", "two", []), ph) {
+		.Ok(_) => t.Fail("maxPrompts must reject second prompt")
+		.Err(e) => t.Equal(e.kind.ToString(), "LimitExceeded")
+	}
+	match McpServer.NewWith(ServerOptions{ limits: McpLimits{ maxMessageBytes: 0 } }) {
+		.Ok(_) => t.Fail("zero maxMessageBytes must be rejected")
+		.Err(e) => t.Equal(e.kind.ToString(), "InvalidConfig")
+	}
+	match McpClient.NewWith(ClientOptions{ protocolVersion: "1999-01-01" }) {
+		.Ok(_) => t.Fail("unsupported client protocol version must be rejected")
+		.Err(e) => t.Equal(e.kind.ToString(), "InvalidConfig")
+	}
+}
+
+@Test
+fun TestAdversarialInternalErrorHidingAndResourcePromptGating(t: ^testing.Test) {
+	let hidden = McpServer.New(Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, McpLimits.Default())
+	let failing: ToolHandler = (args) => {
+		_ = args
+		.Err(McpError.WithDetail(.InternalError, "tool failed", "secret-stack-marker"))
+	}
+	t.AssertOk(hidden.RegisterTool(NewTool("boom", "Fails internally", "{\"type\":\"object\"}"), failing))
+	let initResp = AdvReplyMap(t, hidden.HandleMessage(ADV_INIT))
+	t.Assert(AdvErrorCode(initResp) == -9999, "init must succeed")
+	match hidden.HandleMessage(ADV_NOTIF) {
+		.None => {}
+		.Some(_) => t.Fail("init notif must not reply")
+	}
+	let resp = hidden.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"boom\",\"arguments\":{}}}")
+	let raw = AdvErrorText(t, resp)
+	t.Assert(!raw.Contains("secret-stack-marker"), "internal detail must be hidden by default")
+	let m = AdvReplyMap(t, resp)
+	t.Equal(AdvErrorCode(m), -32603)
+
+	let exposed = t.AssertOk(McpServer.NewWith(ServerOptions{ exposeInternalErrors: true }))
+	t.AssertOk(exposed.RegisterTool(NewTool("boom", "Fails internally", "{\"type\":\"object\"}"), failing))
+	let init2 = AdvReplyMap(t, exposed.HandleMessage(ADV_INIT))
+	t.Assert(AdvErrorCode(init2) == -9999, "init must succeed")
+	match exposed.HandleMessage(ADV_NOTIF) {
+		.None => {}
+		.Some(_) => t.Fail("init notif must not reply")
+	}
+	let exposedResp = exposed.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"boom\",\"arguments\":{}}}")
+	let exposedRaw = AdvErrorText(t, exposedResp)
+	t.Assert(exposedRaw.Contains("secret-stack-marker"), "exposeInternalErrors=true must include detail")
+
+	// Panicking handler is recovered and hidden by default.
+	let panicking = McpServer.New(Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, McpLimits.Default())
+	t.AssertOk(panicking.RegisterTool(NewTool("crash", "Panics", "{\"type\":\"object\"}"), AdvPanicHandler))
+	let init3 = AdvReplyMap(t, panicking.HandleMessage(ADV_INIT))
+	t.Assert(AdvErrorCode(init3) == -9999, "init must succeed")
+	match panicking.HandleMessage(ADV_NOTIF) {
+		.None => {}
+		.Some(_) => t.Fail("init notif must not reply")
+	}
+	let panicResp = panicking.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"crash\",\"arguments\":{}}}")
+	let panicRaw = AdvErrorText(t, panicResp)
+	t.Assert(!panicRaw.Contains("panic-secret-marker"), "panic detail must be hidden by default")
+	let panicMap = AdvReplyMap(t, panicResp)
+	t.Equal(AdvErrorCode(panicMap), -32603)
+
+	// Unknown resource, prompt, and missing required prompt argument.
+	let ready = AdvReadyServer(t)
+	let badRes = AdvReplyMap(t, ready.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"resources/read\",\"params\":{\"uri\":\"docs://missing\"}}"))
+	t.Equal(AdvErrorCode(badRes), -32602)
+	let badPrompt = AdvReplyMap(t, ready.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"prompts/get\",\"params\":{\"name\":\"missing\"}}"))
+	t.Equal(AdvErrorCode(badPrompt), -32602)
+	let missingArg = AdvReplyMap(t, ready.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"prompts/get\",\"params\":{\"name\":\"ask\"}}"))
+	t.Equal(AdvErrorCode(missingArg), -32602)
+	let nonStringArg = AdvReplyMap(t, ready.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":23,\"method\":\"prompts/get\",\"params\":{\"name\":\"ask\",\"arguments\":{\"topic\":1}}}"))
+	t.Equal(AdvErrorCode(nonStringArg), -32602)
+	let okPrompt = AdvReplyMap(t, ready.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":24,\"method\":\"prompts/get\",\"params\":{\"name\":\"ask\",\"arguments\":{\"topic\":\"net\"}}}"))
+	t.Assert(AdvErrorCode(okPrompt) == -9999, "valid prompt get must succeed")
+}
+
+@Test
+fun TestAdversarialClientPendingCapAndUnmatched(t: ^testing.Test) {
+	let client = t.AssertOk(McpClient.NewWith(ClientOptions{ limits: McpLimits{ maxPendingRequests: 2 } }))
+	let r1 = t.AssertOk(client.Request("ping", .None))
+	let r2 = t.AssertOk(client.Request("ping", .None))
+	t.Assert(r1.Len() > 0 && r2.Len() > 0, "first two requests must be accepted")
+	match client.Request("ping", .None) {
+		.Ok(_) => t.Fail("third pending request must exceed maxPendingRequests")
+		.Err(e) => t.Equal(e.kind.ToString(), "LimitExceeded")
+	}
+	t.Equal(client.PendingCount(), 2)
+	// Response to first request frees one slot.
+	let resp1 = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"
+	let out1 = t.AssertOk(client.HandleMessage(resp1))
+	t.Equal(out1.responses.Len(), 1)
+	t.Equal(client.PendingCount(), 1)
+	// Duplicate/unknown response does not free slots and is counted as unmatched.
+	let out2 = t.AssertOk(client.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"))
+	t.Equal(out2.unmatched, 1)
+	t.Equal(client.PendingCount(), 1)
+	let r3 = t.AssertOk(client.Request("ping", .None))
+	t.Assert(r3.Len() > 0, "slot reuse must succeed")
+	// Request exceeding a tiny message budget fails with LimitExceeded and does not consume a slot.
+	let tiny = t.AssertOk(McpClient.NewWith(ClientOptions{ limits: McpLimits{ maxMessageBytes: 32 } }))
+	match tiny.Request("tools/call", .Some(json.JsonValue.Obj(["name": json.JsonValue.Str("a-very-long-tool-name")]))) {
+		.Ok(_) => t.Fail("oversized request must be rejected")
+		.Err(e) => t.Equal(e.kind.ToString(), "LimitExceeded")
+	}
+	t.Equal(tiny.PendingCount(), 0)
+}

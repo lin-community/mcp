@@ -1,0 +1,328 @@
+//! Streamable HTTP / SSE adapter for MCP, mountable on `std.http.Server` or any framework
+//! (for example `grove.web`) by converting its request/response into `HttpRequest`/`HttpResponse`.
+//!
+//! Security: every request with an `Origin` header must come from a loopback origin or an
+//! explicitly whitelisted origin (DNS-rebinding defense). Missing `Origin` is accepted for
+//! non-browser clients; `Origin: null` and malformed origins are rejected with HTTP 403.
+
+@file:When(BuildTarget.HAS_NET)
+
+import std.http
+import std.json
+import std.strings
+
+/// Framework-neutral HTTP request passed to `HttpAdapter.Handle`.
+pub struct HttpRequest {
+	pub method: String = "POST"
+	pub path: String = "/mcp"
+	pub headers: Map[String, String] = [:]
+	pub body: String = ""
+}
+
+/// Framework-neutral HTTP response returned by `HttpAdapter.Handle`.
+pub struct HttpResponse {
+	pub status: I64 = 200
+	pub headers: Map[String, String] = [:]
+	pub body: String = ""
+}
+
+/// Configuration for the Streamable HTTP / SSE adapter.
+pub struct HttpAdapterOptions {
+	/// Endpoint path (query string ignored when matching).
+	pub endpointPath: String = "/mcp"
+	/// Extra explicitly allowed origins (for example `"https://app.example.com"`).
+	/// Loopback origins (`localhost`, `127.0.0.1`, `[::1]`) are always allowed.
+	pub allowedOrigins: List[String] = []
+	/// Expose internal handler error details in JSON-RPC error responses (default `false`).
+	pub exposeInternalErrors: Bool = false
+}
+
+fun IsAllDigits(s: String) -> Bool {
+	if s.Len() == 0 { return false }
+	var i: I64 = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b < b'0' || b > b'9' { return false }
+		i += 1
+	}
+	true
+}
+
+fun IsValidHostChars(host: String) -> Bool {
+	if host.Len() == 0 || host.Len() > 253 { return false }
+	var i: I64 = 0
+	for i < host.Len() {
+		let b = host.ByteAt(i)
+		let ok = b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b >= b'0' && b <= b'9' || b == b'.' || b == b'-' || b == b'_'
+		if !ok { return false }
+		i += 1
+	}
+	true
+}
+
+/// Parses the host portion of an HTTP `Origin` value, returning `.None` when malformed.
+pub fun ParseOriginHost(origin: String) -> ?String {
+	let n = origin.Len()
+	if n == 0 || n > 512 { return .None }
+	var i: I64 = 0
+	for i < n {
+		let b = origin.ByteAt(i)
+		if b <= 0x20u8 || b == 0x7Fu8 { return .None }
+		i += 1
+	}
+	let sep = match origin.IndexOf("://") {
+		.Some(v) => v
+		.None => return .None
+	}
+	let scheme = PrefixBytesStr(origin, sep)
+	if !(AsciiEqCIStr(scheme, "http") || AsciiEqCIStr(scheme, "https")) {
+		return .None
+	}
+	let rest = SuffixBytesStr(origin, sep + 3)
+	if rest.Len() == 0 { return .None }
+	let rb = rest.Bytes()
+	if rb[0] == b'[' {
+		var close: I64 = -1
+		var j: I64 = 1
+		for j < rest.Len() {
+			if rb[j] == b']' {
+				close = j
+				break
+			}
+			j += 1
+		}
+		if close < 0 { return .None }
+		let hostPart = String.FromBytes(rb[0..close + 1])
+		if close + 1 < rest.Len() {
+			if rb[close + 1] != b':' { return .None }
+			let portPart = String.FromBytes(rb[close + 2..rest.Len()])
+			if !IsAllDigits(portPart) || portPart.Len() > 5 { return .None }
+		}
+		.Some(AsciiLowerStr(hostPart))
+	} else {
+		var colon: I64 = -1
+		var j: I64 = 0
+		for j < rest.Len() {
+			if rb[j] == b':' {
+				if colon >= 0 { return .None }
+				colon = j
+			} else if rb[j] == b'/' || rb[j] == b'?' || rb[j] == b'#' || rb[j] == b'@' || rb[j] == b'\\' {
+				return .None
+			}
+			j += 1
+		}
+		if colon >= 0 {
+			let hostPart = String.FromBytes(rb[0..colon])
+			let portPart = String.FromBytes(rb[colon + 1..rest.Len()])
+			if !IsValidHostChars(hostPart) { return .None }
+			if !IsAllDigits(portPart) || portPart.Len() > 5 { return .None }
+			.Some(AsciiLowerStr(hostPart))
+		} else {
+			let hostPart = String.FromBytes(rb[0..rest.Len()])
+			if !IsValidHostChars(hostPart) { return .None }
+			.Some(AsciiLowerStr(hostPart))
+		}
+	}
+}
+
+/// Returns `true` when `origin` is a loopback origin (`localhost`, `127.0.0.1`, `[::1]`).
+pub fun IsLoopbackOrigin(origin: String) -> Bool {
+	match ParseOriginHost(origin) {
+		.Some(host) => host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host == "::1"
+		.None => false
+	}
+}
+
+/// Validates an `Origin` header value against loopback defaults plus the explicit whitelist.
+pub fun IsOriginAllowed(origin: String, opts: HttpAdapterOptions) -> Bool {
+	if origin == "null" {
+		for allow in opts.allowedOrigins {
+			if AsciiEqCIStr(allow, "null") { return true }
+		}
+		return false
+	}
+	match ParseOriginHost(origin) {
+		.None => return false
+		.Some(host) => {
+			if host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host == "::1" {
+				return true
+			}
+		}
+	}
+	for allow in opts.allowedOrigins {
+		if AsciiEqCIStr(allow, origin) { return true }
+	}
+	false
+}
+
+/// Strips any `?query` portion from a request path.
+pub fun NormalizePath(path: String) -> String {
+	var end = path.Len()
+	var i: I64 = 0
+	for i < path.Len() {
+		if path.ByteAt(i) == b'?' {
+			end = i
+			break
+		}
+		i += 1
+	}
+	let bytes = path.Bytes()
+	let part = bytes[0..end]
+	String.FromBytes(part)
+}
+
+fun HeaderValueStartsWithCI(headers: Map[String, String], name: String, prefix: String) -> Bool {
+	match McpHeaderGetCI(headers, name) {
+		.Some(v) => {
+			var i: I64 = 0
+			for i < v.Len() && (v.ByteAt(i) == b' ' || v.ByteAt(i) == b'\t') {
+				i += 1
+			}
+			AsciiStartsWithCI(SuffixBytesStr(v, i), prefix)
+		}
+		.None => false
+	}
+}
+
+fun HttpErrorResponse(status: I64, err: McpError, exposeInternal: Bool) -> HttpResponse {
+	let headers: Map[String, String] = [:]
+	headers.Set("Content-Type", "application/json; charset=utf-8")
+	HttpResponse{
+		status: status
+		headers: headers
+		body: EncodeErrorResponse(.None, err, exposeInternal)
+	}
+}
+
+/// Formats one compact JSON-RPC message as an SSE `message` event.
+pub fun FormatSseMessage(jsonText: String) -> String ! McpError {
+	if HasCRLF(jsonText) {
+		return .Err(McpError.New(.InvalidParams, "SSE data must be single-line JSON"))
+	}
+	.Ok("event: message\ndata: " + jsonText + "\n\n")
+}
+
+/// Formats a serialized JSON-RPC response (single or batch) as SSE event frames.
+pub fun FormatSseBody(responseJson: String) -> String {
+	match json.Parse(responseJson) {
+		.Ok(.Arr(items)) => {
+			let sb = StringBuilder.WithCapacity(64 + items.Len() * 64)
+			var i: I64 = 0
+			for i < items.Len() {
+				sb.Append("event: message\ndata: ")
+				sb.Append(items[i].Stringify())
+				sb.Append("\n\n")
+				i += 1
+			}
+			sb.Build()
+		}
+		_ => "event: message\ndata: " + responseJson + "\n\n"
+	}
+}
+
+fun StatusTextForCode(status: I64) -> String {
+	if status == 200 { return "OK" }
+	if status == 202 { return "Accepted" }
+	if status == 204 { return "No Content" }
+	if status == 400 { return "Bad Request" }
+	if status == 403 { return "Forbidden" }
+	if status == 404 { return "Not Found" }
+	if status == 405 { return "Method Not Allowed" }
+	if status == 413 { return "Payload Too Large" }
+	if status == 415 { return "Unsupported Media Type" }
+	if status == 500 { return "Internal Server Error" }
+	"OK"
+}
+
+/// Streamable HTTP / SSE adapter bound to an endpoint path and origin policy.
+pub struct HttpAdapter {
+	options: HttpAdapterOptions
+}
+
+def HttpAdapter {
+	/// Creates an adapter serving `/mcp` with loopback-only Origin defaults.
+	pub fun New() -> HttpAdapter {
+		HttpAdapter{ options: HttpAdapterOptions{} }
+	}
+
+	/// Creates an adapter with custom endpoint path, origin whitelist, and error policy.
+	pub fun NewWith(options: HttpAdapterOptions) -> HttpAdapter {
+		HttpAdapter{ options: options }
+	}
+
+	/// Returns the adapter options.
+	pub fun Options(self) -> HttpAdapterOptions {
+		self.options
+	}
+
+	/// Handles one HTTP request in memory and returns a framework-neutral response.
+	pub fun Handle(self, server: McpServer, req: HttpRequest) -> HttpResponse {
+		let opts = self.options
+		match McpHeaderGetCI(req.headers, "Origin") {
+			.Some(origin) => {
+				if !IsOriginAllowed(origin, opts) {
+					return HttpErrorResponse(403, McpError.New(.InvalidRequest, "Forbidden origin"), opts.exposeInternalErrors)
+				}
+			}
+			.None => {}
+		}
+		if req.method == "OPTIONS" {
+			let headers: Map[String, String] = [:]
+			headers.Set("Allow", "POST, OPTIONS")
+			return HttpResponse{ status: 204; headers: headers; body: "" }
+		}
+		if req.method != "POST" {
+			let r = HttpErrorResponse(405, McpError.New(.InvalidRequest, "Method not allowed"), opts.exposeInternalErrors)
+			r.headers.Set("Allow", "POST, OPTIONS")
+			return r
+		}
+		if NormalizePath(req.path) != NormalizePath(opts.endpointPath) {
+			return HttpErrorResponse(404, McpError.New(.InvalidRequest, "Not found"), opts.exposeInternalErrors)
+		}
+		if !HeaderValueStartsWithCI(req.headers, "Content-Type", "application/json") {
+			return HttpErrorResponse(415, McpError.New(.InvalidRequest, "Content-Type must be application/json"), opts.exposeInternalErrors)
+		}
+		let limits = server.Limits()
+		if req.body.Len() > limits.maxMessageBytes {
+			return HttpErrorResponse(413, McpError.WithDetail(.LimitExceeded, "message exceeds maxMessageBytes", req.body.Len().ToString() + " > " + limits.maxMessageBytes.ToString()), opts.exposeInternalErrors)
+		}
+		match server.HandleMessage(req.body) {
+			.None => {
+				let headers: Map[String, String] = [:]
+				headers.Set("Content-Type", "application/json; charset=utf-8")
+				HttpResponse{ status: 202; headers: headers; body: "" }
+			}
+			.Some(reply) => {
+				let accept = McpHeaderGetCI(req.headers, "Accept") ?? ""
+				let wantsSse = AsciiContainsCI(accept, "text/event-stream") && !AsciiContainsCI(accept, "application/json")
+				let headers: Map[String, String] = [:]
+				if wantsSse {
+					headers.Set("Content-Type", "text/event-stream; charset=utf-8")
+					headers.Set("Cache-Control", "no-cache")
+					HttpResponse{ status: 200; headers: headers; body: FormatSseBody(reply) }
+				} else {
+					headers.Set("Content-Type", "application/json; charset=utf-8")
+					HttpResponse{ status: 200; headers: headers; body: reply }
+				}
+			}
+		}
+	}
+
+	/// Convenience adapter for mounting directly on `std.http.Server`.
+	pub fun HandleStd(self, server: McpServer, req: http.Request) -> http.Response {
+		let hreq = HttpRequest{
+			method: req.method
+			path: req.path
+			headers: req.headers
+			body: req.body
+		}
+		let res = self.Handle(server, hreq)
+		var resp = http.Response{
+			status: res.status
+			statusText: StatusTextForCode(res.status)
+			headers: res.headers
+			body: res.body
+		}
+		resp
+	}
+}

@@ -1,0 +1,278 @@
+//! Public MCP protocol data types: JSON-RPC ids/responses, tools, resources, prompts.
+
+import json_schema
+import std.json
+import std.strings
+
+/// Hard resource budgets enforced before allocation, registration, parsing, or dispatch.
+pub struct McpLimits {
+	/// Maximum UTF-8 JSON message size in bytes (default 4 MiB).
+	pub maxMessageBytes: I64 = 4194304
+	/// Maximum registered tools (default 256).
+	pub maxTools: I64 = 256
+	/// Maximum registered resources (default 512).
+	pub maxResources: I64 = 512
+	/// Maximum registered prompts (default 256).
+	pub maxPrompts: I64 = 256
+	/// Maximum in-flight client requests awaiting responses (default 256).
+	pub maxPendingRequests: I64 = 256
+}
+
+def McpLimits {
+	/// Returns the default limits (4 MiB messages, 256/512/256 registrations, 256 pending).
+	pub fun Default() -> McpLimits {
+		McpLimits{}
+	}
+}
+
+/// JSON-RPC 2.0 request/response identifier (string, integer, or null).
+pub enum JsonRpcId {
+	Int(I64)
+	Str(String)
+	Null
+}
+
+def JsonRpcId {
+	/// Returns a collision-free canonical key used to correlate pending requests.
+	pub fun Key(self) -> String {
+		match self {
+			.Int(n) => "i:" + n.ToString()
+			.Str(s) => "s:" + s
+			.Null => "z:"
+		}
+	}
+
+	/// Converts this identifier to a `std.json` value.
+	pub fun ToJson(self) -> json.JsonValue {
+		match self {
+			.Int(n) => json.JsonValue.Int(n)
+			.Str(s) => json.JsonValue.Str(s)
+			.Null => json.JsonValue.Null
+		}
+	}
+
+	/// Serializes this identifier as compact JSON.
+	pub fun ToString(self) -> String {
+		self.ToJson().Stringify()
+	}
+}
+
+/// JSON-RPC 2.0 error object payload.
+pub struct JsonRpcError {
+	pub code: I64
+	pub message: String
+	pub data: ?json.JsonValue = .None
+}
+
+/// Backwards-compatible alias for `JsonRpcError`.
+pub type RpcError = JsonRpcError
+
+/// One parsed JSON-RPC message (request, notification, response, or invalid entry).
+pub struct RpcMessage {
+	pub valid: Bool = false
+	pub isResponse: Bool = false
+	pub hasId: Bool = false
+	pub id: ?JsonRpcId = .None
+	pub method: String = ""
+	pub params: ?json.JsonValue = .None
+	pub result: ?json.JsonValue = .None
+	pub error: ?JsonRpcError = .None
+	pub reason: String = ""
+}
+
+/// A parsed JSON-RPC document: either one message or a batch of messages.
+pub struct RpcDocument {
+	pub isBatch: Bool = false
+	pub messages: List[RpcMessage] = []
+}
+
+/// A matched JSON-RPC response returned to a client.
+pub struct RpcResponse {
+	pub id: ?JsonRpcId = .None
+	pub result: ?json.JsonValue = .None
+	pub error: ?JsonRpcError = .None
+}
+
+def RpcResponse {
+	/// Returns `true` when this response carries an error object.
+	pub fun IsError(self) -> Bool {
+		self.error.IsSome()
+	}
+
+	/// Returns the result value when present.
+	pub fun Result(self) -> ?json.JsonValue {
+		self.result
+	}
+}
+
+/// A server-initiated request received by a client.
+pub struct RpcIncomingRequest {
+	pub id: JsonRpcId
+	pub method: String
+	pub params: ?json.JsonValue = .None
+}
+
+/// A server notification received by a client.
+pub struct RpcNotification {
+	pub method: String
+	pub params: ?json.JsonValue = .None
+}
+
+/// A text content block inside a tool call result or prompt message.
+pub struct ContentBlock {
+	pub kind: String = "text"
+	pub text: String
+}
+
+def ContentBlock {
+	/// Creates a text content block.
+	pub fun Text(text: String) -> ContentBlock {
+		ContentBlock{ kind: "text"; text: text }
+	}
+
+	/// Serializes this content block to JSON.
+	pub fun ToJson(self) -> json.JsonValue {
+		let m: Map[String, json.JsonValue] = [:]
+		m.Set("type", json.JsonValue.Str(if self.kind.Len() == 0 { "text" } else { self.kind }))
+		m.Set("text", json.JsonValue.Str(self.text))
+		json.JsonValue.Obj(m)
+	}
+}
+
+/// Result returned by a registered tool handler.
+pub struct ToolResult {
+	pub content: List[ContentBlock] = []
+	pub isError: Bool = false
+	pub structuredContent: ?json.JsonValue = .None
+}
+
+def ToolResult {
+	/// Creates a successful single-text-block tool result.
+	pub fun Text(text: String) -> ToolResult {
+		ToolResult{ content: [ContentBlock.Text(text)]; isError: false }
+	}
+
+	/// Creates an error tool result (`isError = true`) with a single text block.
+	pub fun Error(text: String) -> ToolResult {
+		ToolResult{ content: [ContentBlock.Text(text)]; isError: true }
+	}
+}
+
+/// Handler invoked for `tools/call` after strict `inputSchema` validation.
+pub type ToolHandler = (json.JsonValue) -> ToolResult ! McpError
+
+/// Registered tool definition (input schema is compiled when registered).
+pub struct ToolDef {
+	pub name: String
+	pub description: String = ""
+	pub inputSchema: String = "{\"type\":\"object\"}"
+}
+
+/// One MCP resource descriptor.
+pub struct ResourceDef {
+	pub uri: String
+	pub name: String
+	pub description: String = ""
+	pub mimeType: String = "text/plain"
+}
+
+/// Content returned by `resources/read`.
+pub struct ResourceContent {
+	pub uri: String
+	pub mimeType: String = "text/plain"
+	pub text: String
+}
+
+def ResourceContent {
+	/// Creates a text resource content block.
+	pub fun Text(uri: String, mimeType: String, text: String) -> ResourceContent {
+		ResourceContent{ uri: uri; mimeType: mimeType; text: text }
+	}
+}
+
+/// Handler invoked for `resources/read` with the requested URI.
+pub type ResourceHandler = (String) -> ResourceContent ! McpError
+
+/// One argument accepted by a registered prompt.
+pub struct PromptArgument {
+	pub name: String
+	pub description: String = ""
+	pub required: Bool = false
+}
+
+/// Registered prompt definition.
+pub struct PromptDef {
+	pub name: String
+	pub description: String = ""
+	pub arguments: List[PromptArgument] = []
+}
+
+/// One message in a `prompts/get` result.
+pub struct PromptMessage {
+	pub role: String = "user"
+	pub text: String
+}
+
+/// Result returned by a registered prompt handler.
+pub struct PromptResult {
+	pub description: String = ""
+	pub messages: List[PromptMessage] = []
+}
+
+def PromptResult {
+	/// Creates a prompt result with a single user text message.
+	pub fun UserText(description: String, text: String) -> PromptResult {
+		PromptResult{
+			description: description
+			messages: [PromptMessage{ role: "user"; text: text }]
+		}
+	}
+}
+
+/// Handler invoked for `prompts/get` with validated string arguments.
+pub type PromptHandler = (Map[String, String]) -> PromptResult ! McpError
+
+/// Creates a tool definition (schema compilation happens in `McpServer.RegisterTool`).
+pub fun NewTool(name: String, description: String, inputSchemaJson: String) -> ToolDef {
+	ToolDef{ name: name; description: description; inputSchema: inputSchemaJson }
+}
+
+/// Creates a resource definition.
+pub fun NewResource(uri: String, name: String, description: String, mimeType: String) -> ResourceDef {
+	ResourceDef{
+		uri: uri
+		name: name
+		description: description
+		mimeType: mimeType
+	}
+}
+
+/// Creates a prompt argument descriptor.
+pub fun NewPromptArgument(name: String, description: String, required: Bool) -> PromptArgument {
+	PromptArgument{ name: name; description: description; required: required }
+}
+
+/// Creates a prompt definition.
+pub fun NewPrompt(name: String, description: String, arguments: List[PromptArgument]) -> PromptDef {
+	PromptDef{ name: name; description: description; arguments: arguments }
+}
+
+/// Internal registered tool entry with its handler and precompiled schema.
+struct ToolEntry {
+	pub spec: ToolDef
+	pub handler: ToolHandler
+	pub compiled: json_schema.CompiledSchema
+	pub schemaValue: json.JsonValue
+}
+
+/// Internal registered resource entry.
+struct ResourceEntry {
+	pub spec: ResourceDef
+	pub handler: ResourceHandler
+}
+
+/// Internal registered prompt entry.
+struct PromptEntry {
+	pub spec: PromptDef
+	pub handler: PromptHandler
+}

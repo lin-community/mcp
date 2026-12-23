@@ -1,0 +1,139 @@
+//! Shared string/header helpers used across the MCP package.
+
+import std.strings
+
+/// ASCII-lowercases a string (non-ASCII bytes are preserved).
+pub fun AsciiLowerStr(s: String) -> String {
+	var hasUpper = false
+	var i: I64 = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b >= b'A' && b <= b'Z' {
+			hasUpper = true
+			break
+		}
+		i += 1
+	}
+	if !hasUpper { return s }
+	let sb = StringBuilder.WithCapacity(s.Len())
+	i = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b >= b'A' && b <= b'Z' {
+			sb.AppendByte(b + 32u8)
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+/// ASCII case-insensitive string equality.
+pub fun AsciiEqCIStr(a: String, b: String) -> Bool {
+	if a.Len() != b.Len() { return false }
+	var i: I64 = 0
+	for i < a.Len() {
+		let ca = a.ByteAt(i)
+		let cb = b.ByteAt(i)
+		let la = if ca >= b'A' && ca <= b'Z' { ca + 32u8 } else { ca }
+		let lb = if cb >= b'A' && cb <= b'Z' { cb + 32u8 } else { cb }
+		if la != lb { return false }
+		i += 1
+	}
+	true
+}
+
+/// ASCII case-insensitive prefix check.
+pub fun AsciiStartsWithCI(s: String, prefix: String) -> Bool {
+	if prefix.Len() > s.Len() { return false }
+	var i: I64 = 0
+	for i < prefix.Len() {
+		let ca = s.ByteAt(i)
+		let cb = prefix.ByteAt(i)
+		let la = if ca >= b'A' && ca <= b'Z' { ca + 32u8 } else { ca }
+		let lb = if cb >= b'A' && cb <= b'Z' { cb + 32u8 } else { cb }
+		if la != lb { return false }
+		i += 1
+	}
+	true
+}
+
+/// ASCII case-insensitive substring check (no allocation).
+pub fun AsciiContainsCI(s: String, needle: String) -> Bool {
+	let n = needle.Len()
+	if n == 0 { return true }
+	if n > s.Len() { return false }
+	var start: I64 = 0
+	for start + n <= s.Len() {
+		var j: I64 = 0
+		var matched = true
+		for j < n {
+			let ca = s.ByteAt(start + j)
+			let cb = needle.ByteAt(j)
+			let la = if ca >= b'A' && ca <= b'Z' { ca + 32u8 } else { ca }
+			let lb = if cb >= b'A' && cb <= b'Z' { cb + 32u8 } else { cb }
+			if la != lb {
+				matched = false
+				break
+			}
+			j += 1
+		}
+		if matched { return true }
+		start += 1
+	}
+	false
+}
+
+/// Returns `true` when `s` contains a raw CR or LF byte.
+pub fun HasCRLF(s: String) -> Bool {
+	var i: I64 = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b == b'\r' || b == b'\n' { return true }
+		i += 1
+	}
+	false
+}
+
+/// Case-insensitive header lookup on a plain header map.
+pub fun McpHeaderGetCI(headers: Map[String, String], name: String) -> ?String {
+	for k, v in headers {
+		if AsciiEqCIStr(k, name) { return .Some(v) }
+	}
+	.None
+}
+
+/// Returns the first `count` bytes of `s` as a new String (empty when out of range).
+pub fun PrefixBytesStr(s: String, count: I64) -> String {
+	let n = s.Len()
+	if count <= 0 { return "" }
+	let end = if count > n { n } else { count }
+	let bytes = s.Bytes()
+	let part = bytes[0..end]
+	String.FromBytes(part)
+}
+
+/// Returns the substring of `s` starting at byte `start` (empty when out of range).
+pub fun SuffixBytesStr(s: String, start: I64) -> String {
+	let n = s.Len()
+	if start >= n { return "" }
+	let from = if start < 0 { 0 } else { start }
+	let bytes = s.Bytes()
+	let part = bytes[from..n]
+	String.FromBytes(part)
+}
+
+/// Validates an MCP tool/resource/prompt name: 1..128 chars of `[A-Za-z0-9_.-]`.
+pub fun IsValidMcpName(name: String) -> Bool {
+	let n = name.Len()
+	if n < 1 || n > 128 { return false }
+	var i: I64 = 0
+	for i < n {
+		let b = name.ByteAt(i)
+		let ok = b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b >= b'0' && b <= b'9' || b == b'_' || b == b'-' || b == b'.'
+		if !ok { return false }
+		i += 1
+	}
+	true
+}

@@ -1,0 +1,237 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.json
+import std.strings
+import std.testing
+
+const STRESS_INIT: String = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"stress\",\"version\":\"1\"}}}"
+const STRESS_NOTIF: String = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+const STRESS_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"v\"],\"properties\":{\"v\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1000000}},\"additionalProperties\":false}"
+
+fun StressResultText(t: ^testing.Test, reply: ?String) -> String {
+	let raw = match reply {
+		.Some(s) => s
+		.None => {
+			t.Fail("expected reply")
+			return ""
+		}
+	}
+	let parsed = match json.Parse(raw) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("reply not JSON: " + e.ToString())
+			return ""
+		}
+	}
+	let root = match parsed {
+		.Obj(m) => m
+		_ => {
+			t.Fail("reply must be object")
+			return ""
+		}
+	}
+	let result = match root.Get("result") {
+		.Some(.Obj(rm)) => rm
+		_ => {
+			t.Fail("reply must have result object: " + raw)
+			return ""
+		}
+	}
+	let content = match result.Get("content") {
+		.Some(.Arr(items)) => items
+		_ => {
+			t.Fail("result must have content array")
+			return ""
+		}
+	}
+	if content.Len() < 1 {
+		t.Fail("content must not be empty")
+		return ""
+	}
+	match content[0] {
+		.Obj(cm) => {
+			match cm.Get("text") {
+				.Some(.Str(s)) => s
+				_ => {
+					t.Fail("content block must have text")
+					""
+				}
+			}
+		}
+		_ => {
+			t.Fail("content block must be object")
+			""
+		}
+	}
+}
+
+fun StressInitServer(t: ^testing.Test, server: McpServer) {
+	let initResp = server.HandleMessage(STRESS_INIT)
+	match initResp {
+		.Some(raw) => {
+			let parsed = t.AssertOk(json.Parse(raw))
+			match parsed {
+				.Obj(m) => t.Assert(m.Has("result"), "initialize must return result")
+				_ => t.Fail("initialize reply must be object")
+			}
+		}
+		.None => t.Fail("initialize must reply")
+	}
+	match server.HandleMessage(STRESS_NOTIF) {
+		.None => {}
+		.Some(_) => t.Fail("initialized notification must not reply")
+	}
+}
+
+@Test
+fun TestStress1000ToolCallsWithSchemaValidation(t: ^testing.Test) {
+	let server = McpServer.New(Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, McpLimits.Default())
+	let counter = box (0 as I64)
+	let handler: ToolHandler = (args) => {
+		*counter = *counter + 1
+		let m = match args {
+			.Obj(mm) => mm
+			_ => return .Err(McpError.New(.InvalidParams, "bad args"))
+		}
+		let v = match m.Get("v") {
+			.Some(.Int(n)) => n
+			_ => 0
+		}
+		.Ok(ToolResult.Text((v * 2).ToString()))
+	}
+	t.AssertOk(server.RegisterTool(NewTool("twice", "Double an integer", STRESS_SCHEMA), handler))
+	StressInitServer(t, server)
+
+	var i: I64 = 0
+	for i < 1000 {
+		let v = i % 1000
+		let raw = "{\"jsonrpc\":\"2.0\",\"id\":" + (i + 2).ToString() + ",\"method\":\"tools/call\",\"params\":{\"name\":\"twice\",\"arguments\":{\"v\":" + v.ToString() + "}}}"
+		let reply = server.HandleMessage(raw)
+		let text = StressResultText(t, reply)
+		t.Equal(text, (v * 2).ToString(), "tool call result mismatch at iteration " + i.ToString())
+		i += 1
+	}
+	t.Equal(*counter, 1000, "handler must run exactly once per valid call")
+
+	// Invalid arguments are blocked by schema validation even under the same loop scale.
+	i = 0
+	for i < 100 {
+		let raw = "{\"jsonrpc\":\"2.0\",\"id\":" + (i + 2000).ToString() + ",\"method\":\"tools/call\",\"params\":{\"name\":\"twice\",\"arguments\":{\"v\":-1}}}"
+		let reply = server.HandleMessage(raw)
+		match reply {
+			.Some(s) => t.Assert(s.Contains("-32602"), "negative v must be rejected with -32602 at iteration " + i.ToString())
+			.None => t.Fail("invalid call must receive an error response")
+		}
+		i += 1
+	}
+	t.Equal(*counter, 1000, "handler must never run for schema-invalid arguments")
+}
+
+fun StressConcurrentWorker(server: McpServer, worker: I64, iterations: I64) -> Bool {
+	var ok = true
+	var i: I64 = 0
+	for i < iterations {
+		let v = (worker * 1000 + i) % 1000000
+		let id = worker * 100000 + i + 10
+		let raw = "{\"jsonrpc\":\"2.0\",\"id\":" + id.ToString() + ",\"method\":\"tools/call\",\"params\":{\"name\":\"double\",\"arguments\":{\"v\":" + v.ToString() + "}}}"
+		let reply = server.HandleMessage(raw)
+		match reply {
+			.Some(s) => {
+				match json.Parse(s) {
+					.Ok(.Obj(m)) => {
+						match m.Get("id") {
+							.Some(.Int(gotId)) => {
+								if gotId != id {
+									ok = false
+								}
+							}
+							_ => {
+								ok = false
+							}
+						}
+						match m.Get("result") {
+							.Some(.Obj(rm)) => {
+								match rm.Get("content") {
+									.Some(.Arr(items)) => {
+										if items.Len() != 1 {
+											ok = false
+										} else {
+											match items[0] {
+												.Obj(cm) => {
+													match cm.Get("text") {
+														.Some(.Str(s)) => {
+															if s != (v * 2).ToString() {
+																ok = false
+															}
+														}
+														_ => {
+															ok = false
+														}
+													}
+												}
+												_ => {
+													ok = false
+												}
+											}
+										}
+									}
+									_ => {
+										ok = false
+									}
+								}
+							}
+							_ => {
+								ok = false
+							}
+						}
+					}
+					_ => {
+						ok = false
+					}
+				}
+			}
+			.None => {
+				ok = false
+			}
+		}
+		i += 1
+	}
+	ok
+}
+
+@Test
+fun TestStress4CoroutineConcurrentHandleMessageRace(t: ^testing.Test) {
+	let server = McpServer.New(Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, McpLimits.Default())
+	let handler: ToolHandler = (args) => {
+		let m = match args {
+			.Obj(mm) => mm
+			_ => return .Err(McpError.New(.InvalidParams, "bad args"))
+		}
+		let v = match m.Get("v") {
+			.Some(.Int(n)) => n
+			_ => 0
+		}
+		.Ok(ToolResult.Text((v * 2).ToString()))
+	}
+	t.AssertOk(server.RegisterTool(NewTool("double", "Double an integer", STRESS_SCHEMA), handler))
+	StressInitServer(t, server)
+
+	var tasks: List[Task[Bool]] = []
+	var c: I64 = 0
+	for c < 4 {
+		let worker = c
+		tasks.Push(spawn { StressConcurrentWorker(server, worker, 250) })
+		c += 1
+	}
+	var allOk = true
+	var ti: I64 = 0
+	for ti < tasks.Len() {
+		let res = tasks[ti].Join()
+		if !res {
+			allOk = false
+		}
+		ti += 1
+	}
+	t.Assert(allOk, "all 4 concurrent coroutines must observe matching ids and schema-validated results")
+	t.Equal(server.ToolCount(), 1)
+}

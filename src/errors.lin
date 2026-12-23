@@ -1,0 +1,112 @@
+//! Structured errors and JSON-RPC 2.0 error code mapping for the MCP package.
+
+/// Standard JSON-RPC 2.0 parse error code.
+pub const ERR_PARSE: I64 = -32700
+/// Standard JSON-RPC 2.0 invalid request code.
+pub const ERR_INVALID_REQUEST: I64 = -32600
+/// Standard JSON-RPC 2.0 method not found code.
+pub const ERR_METHOD_NOT_FOUND: I64 = -32601
+/// Standard JSON-RPC 2.0 invalid params code.
+pub const ERR_INVALID_PARAMS: I64 = -32602
+/// Standard JSON-RPC 2.0 internal error code.
+pub const ERR_INTERNAL: I64 = -32603
+
+/// Classification of MCP protocol, transport, configuration, and registration failures.
+pub enum McpErrorKind {
+	ParseError
+	InvalidRequest
+	MethodNotFound
+	InvalidParams
+	InternalError
+	LimitExceeded
+	InvalidConfig
+	AlreadyExists
+	NotFound
+	Closed
+	Io
+}
+
+def McpErrorKind: ToString {
+	/// Returns the canonical machine-friendly kind name.
+	pub fun ToString(self) -> String {
+		match self {
+			.ParseError => "ParseError"
+			.InvalidRequest => "InvalidRequest"
+			.MethodNotFound => "MethodNotFound"
+			.InvalidParams => "InvalidParams"
+			.InternalError => "InternalError"
+			.LimitExceeded => "LimitExceeded"
+			.InvalidConfig => "InvalidConfig"
+			.AlreadyExists => "AlreadyExists"
+			.NotFound => "NotFound"
+			.Closed => "Closed"
+			.Io => "Io"
+		}
+	}
+}
+
+/// Structured error carrying a matchable `kind`, a safe public `message`, and optional internal `detail`.
+pub struct McpError {
+	pub kind: McpErrorKind
+	pub message: String
+	pub detail: String = ""
+}
+
+def McpError {
+	/// Creates an error with a kind and public message.
+	pub fun New(kind: McpErrorKind, message: String) -> McpError {
+		McpError{ kind: kind; message: message }
+	}
+
+	/// Creates an error with an internal detail string that is hidden unless explicitly exposed.
+	pub fun WithDetail(kind: McpErrorKind, message: String, detail: String) -> McpError {
+		McpError{ kind: kind; message: message; detail: detail }
+	}
+}
+
+def McpError: ToString {
+	/// Formats a concise diagnostic including the internal detail when present.
+	pub fun ToString(self) -> String {
+		if self.detail.Len() > 0 {
+			return self.kind.ToString() + ": " + self.message + " (" + self.detail + ")"
+		}
+		self.kind.ToString() + ": " + self.message
+	}
+}
+
+/// Returns the standard JSON-RPC 2.0 numeric error code for `kind`.
+///
+/// Bounded-message failures (`.LimitExceeded`) map to `-32600` Invalid Request so that
+/// oversize input is rejected before any business method executes.
+pub fun JsonRpcCodeFor(kind: McpErrorKind) -> I64 {
+	match kind {
+		.ParseError => ERR_PARSE
+		.InvalidRequest => ERR_INVALID_REQUEST
+		.MethodNotFound => ERR_METHOD_NOT_FOUND
+		.InvalidParams => ERR_INVALID_PARAMS
+		.InternalError => ERR_INTERNAL
+		.LimitExceeded => ERR_INVALID_REQUEST
+		.InvalidConfig => ERR_INTERNAL
+		.AlreadyExists => ERR_INVALID_PARAMS
+		.NotFound => ERR_INVALID_PARAMS
+		.Closed => ERR_INTERNAL
+		.Io => ERR_INTERNAL
+	}
+}
+
+/// Returns a safe fallback message for `kind` when an error carries an empty message.
+pub fun DefaultErrorMessage(kind: McpErrorKind) -> String {
+	match kind {
+		.ParseError => "Parse error"
+		.InvalidRequest => "Invalid Request"
+		.MethodNotFound => "Method not found"
+		.InvalidParams => "Invalid params"
+		.InternalError => "Internal error"
+		.LimitExceeded => "Limit exceeded"
+		.InvalidConfig => "Invalid configuration"
+		.AlreadyExists => "Already exists"
+		.NotFound => "Not found"
+		.Closed => "Closed"
+		.Io => "I/O error"
+	}
+}

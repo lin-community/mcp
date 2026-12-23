@@ -1,0 +1,343 @@
+//! MCP method dispatch: initialize, ping, tools, resources, and prompts.
+
+import json_schema
+import std.json
+import std.strings
+
+fun RequireReady(core: ^ServerCore) -> Unit ! McpError {
+	if (*core).state != .Ready {
+		return .Err(McpError.New(.InvalidRequest, "Server not initialized"))
+	}
+	.Ok(.())
+}
+
+fun RequireObjectParams(params: ?json.JsonValue) -> Map[String, json.JsonValue] ! McpError {
+	match params {
+		.None => .Ok([:])
+		.Some(.Obj(m)) => .Ok(m)
+		.Some(_) => .Err(McpError.New(.InvalidParams, "params must be an object"))
+	}
+}
+
+fun RequireStringParam(m: Map[String, json.JsonValue], key: String) -> String ! McpError {
+	match m.Get(key) {
+		.Some(.Str(s)) => .Ok(s)
+		_ => .Err(McpError.New(.InvalidParams, "missing or invalid string parameter: " + key))
+	}
+}
+
+fun FormatValidationErrors(result: json_schema.ValidationResult) -> String {
+	let sb = StringBuilder.New()
+	let errs = result.errors
+	var i: I64 = 0
+	let limit = if errs.Len() > 3 { 3 } else { errs.Len() }
+	for i < limit {
+		if i > 0 {
+			sb.Append("; ")
+		}
+		let e = errs[i]
+		let path = if e.instancePath.Len() == 0 { "/" } else { e.instancePath }
+		sb.Append(path)
+		sb.Append(": ")
+		sb.Append(e.keyword)
+		if e.message.Len() > 0 {
+			sb.Append(" (")
+			sb.Append(e.message)
+			sb.Append(")")
+		}
+		i += 1
+	}
+	if errs.Len() == 0 { return "arguments do not match inputSchema" }
+	sb.Build()
+}
+
+fun BuildCapabilities() -> json.JsonValue {
+	let toolsCap: Map[String, json.JsonValue] = [:]
+	toolsCap.Set("listChanged", json.JsonValue.Bool(false))
+	let resCap: Map[String, json.JsonValue] = [:]
+	resCap.Set("subscribe", json.JsonValue.Bool(false))
+	resCap.Set("listChanged", json.JsonValue.Bool(false))
+	let promptsCap: Map[String, json.JsonValue] = [:]
+	promptsCap.Set("listChanged", json.JsonValue.Bool(false))
+	let caps: Map[String, json.JsonValue] = [:]
+	caps.Set("tools", json.JsonValue.Obj(toolsCap))
+	caps.Set("resources", json.JsonValue.Obj(resCap))
+	caps.Set("prompts", json.JsonValue.Obj(promptsCap))
+	json.JsonValue.Obj(caps)
+}
+
+fun DispatchInitialize(core: ^ServerCore, params: ?json.JsonValue) -> json.JsonValue ! McpError {
+	if (*core).state != .Uninitialized {
+		return .Err(McpError.New(.InvalidRequest, "Server already initialized"))
+	}
+	let pm = try RequireObjectParams(params)
+	let requested = try RequireStringParam(pm, "protocolVersion")
+	if pm.Has("capabilities") {
+		match pm.Get("capabilities") {
+			.Some(.Obj(_)) => {}
+			_ => return .Err(McpError.New(.InvalidParams, "capabilities must be an object"))
+		}
+	}
+	if pm.Has("clientInfo") {
+		match pm.Get("clientInfo") {
+			.Some(.Obj(ci)) => {
+				if ci.Has("name") {
+					match ci.Get("name") {
+						.Some(.Str(_)) => {}
+						_ => return .Err(McpError.New(.InvalidParams, "clientInfo.name must be a string"))
+					}
+				}
+				if ci.Has("version") {
+					match ci.Get("version") {
+						.Some(.Str(_)) => {}
+						_ => return .Err(McpError.New(.InvalidParams, "clientInfo.version must be a string"))
+					}
+				}
+			}
+			_ => return .Err(McpError.New(.InvalidParams, "clientInfo must be an object"))
+		}
+	}
+	(*core).state = .InitReceived
+	let opts = (*core).opts
+	let info: Map[String, json.JsonValue] = [:]
+	info.Set("name", json.JsonValue.Str(opts.name))
+	info.Set("version", json.JsonValue.Str(opts.version))
+	let result: Map[String, json.JsonValue] = [:]
+	result.Set("protocolVersion", json.JsonValue.Str(NegotiateProtocolVersion(requested)))
+	result.Set("capabilities", BuildCapabilities())
+	result.Set("serverInfo", json.JsonValue.Obj(info))
+	if opts.instructions.Len() > 0 {
+		result.Set("instructions", json.JsonValue.Str(opts.instructions))
+	}
+	.Ok(json.JsonValue.Obj(result))
+}
+
+fun BuildToolsList(core: ^ServerCore) -> json.JsonValue {
+	let items: List[json.JsonValue] = []
+	for entry in (*core).tools {
+		let m: Map[String, json.JsonValue] = [:]
+		m.Set("name", json.JsonValue.Str(entry.spec.name))
+		m.Set("description", json.JsonValue.Str(entry.spec.description))
+		m.Set("inputSchema", entry.schemaValue)
+		items.Push(json.JsonValue.Obj(m))
+	}
+	let result: Map[String, json.JsonValue] = [:]
+	result.Set("tools", json.JsonValue.Arr(items))
+	json.JsonValue.Obj(result)
+}
+
+fun ToolResultToJson(res: ToolResult) -> json.JsonValue {
+	let blocks: List[json.JsonValue] = []
+	for block in res.content {
+		blocks.Push(block.ToJson())
+	}
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("content", json.JsonValue.Arr(blocks))
+	m.Set("isError", json.JsonValue.Bool(res.isError))
+	match res.structuredContent {
+		.Some(sc) => {
+			m.Set("structuredContent", sc)
+		}
+		.None => {}
+	}
+	json.JsonValue.Obj(m)
+}
+
+fun DispatchToolCall(core: ^ServerCore, params: ?json.JsonValue) -> json.JsonValue ! McpError {
+	let pm = try RequireObjectParams(params)
+	let name = try RequireStringParam(pm, "name")
+	let idx = FindToolIndex(core, name)
+	if idx < 0 { return .Err(McpError.New(.InvalidParams, "Unknown tool")) }
+	let args = match pm.Get("arguments") {
+		.None => json.JsonValue.Obj([:])
+		.Some(.Obj(_)) => pm.GetOr("arguments", json.JsonValue.Obj([:]))
+		_ => return .Err(McpError.New(.InvalidParams, "arguments must be an object"))
+	}
+	let entry = (*core).tools[idx]
+	let validation = match json_schema.Validate(entry.compiled, args) {
+		.Ok(r) => r
+		.Err(e) => return .Err(McpError.WithDetail(.InvalidParams, "arguments validation failed", e.ToString()))
+	}
+	if !validation.valid {
+		return .Err(McpError.WithDetail(.InvalidParams, "arguments do not match inputSchema", FormatValidationErrors(validation)))
+	}
+	let handler = entry.handler
+	let recovered = recover { handler(args) }
+	match recovered {
+		.Ok(inner) => {
+			match inner {
+				.Ok(res) => .Ok(ToolResultToJson(res))
+				.Err(e) => .Err(e)
+			}
+		}
+		.Err(panicMsg) => .Err(McpError.WithDetail(.InternalError, "tool handler panicked", panicMsg))
+	}
+}
+
+fun BuildResourcesList(core: ^ServerCore) -> json.JsonValue {
+	let items: List[json.JsonValue] = []
+	for entry in (*core).resources {
+		let m: Map[String, json.JsonValue] = [:]
+		m.Set("uri", json.JsonValue.Str(entry.spec.uri))
+		m.Set("name", json.JsonValue.Str(entry.spec.name))
+		m.Set("description", json.JsonValue.Str(entry.spec.description))
+		m.Set("mimeType", json.JsonValue.Str(entry.spec.mimeType))
+		items.Push(json.JsonValue.Obj(m))
+	}
+	let result: Map[String, json.JsonValue] = [:]
+	result.Set("resources", json.JsonValue.Arr(items))
+	json.JsonValue.Obj(result)
+}
+
+fun DispatchResourceRead(core: ^ServerCore, params: ?json.JsonValue) -> json.JsonValue ! McpError {
+	let pm = try RequireObjectParams(params)
+	let uri = try RequireStringParam(pm, "uri")
+	let idx = FindResourceIndex(core, uri)
+	if idx < 0 { return .Err(McpError.New(.InvalidParams, "Unknown resource")) }
+	let entry = (*core).resources[idx]
+	let handler = entry.handler
+	let recovered = recover { handler(uri) }
+	let content = match recovered {
+		.Ok(inner) => match inner {
+			.Ok(c) => c
+			.Err(e) => return .Err(e)
+		}
+		.Err(panicMsg) => return .Err(McpError.WithDetail(.InternalError, "resource handler panicked", panicMsg))
+	}
+	let cUri = if content.uri.Len() > 0 { content.uri } else { entry.spec.uri }
+	let cMime = if content.mimeType.Len() > 0 { content.mimeType } else { entry.spec.mimeType }
+	let cm: Map[String, json.JsonValue] = [:]
+	cm.Set("uri", json.JsonValue.Str(cUri))
+	cm.Set("mimeType", json.JsonValue.Str(cMime))
+	cm.Set("text", json.JsonValue.Str(content.text))
+	let arr: List[json.JsonValue] = [json.JsonValue.Obj(cm)]
+	let result: Map[String, json.JsonValue] = [:]
+	result.Set("contents", json.JsonValue.Arr(arr))
+	.Ok(json.JsonValue.Obj(result))
+}
+
+fun BuildPromptsList(core: ^ServerCore) -> json.JsonValue {
+	let items: List[json.JsonValue] = []
+	for entry in (*core).prompts {
+		let args: List[json.JsonValue] = []
+		for arg in entry.spec.arguments {
+			let am: Map[String, json.JsonValue] = [:]
+			am.Set("name", json.JsonValue.Str(arg.name))
+			am.Set("description", json.JsonValue.Str(arg.description))
+			am.Set("required", json.JsonValue.Bool(arg.required))
+			args.Push(json.JsonValue.Obj(am))
+		}
+		let m: Map[String, json.JsonValue] = [:]
+		m.Set("name", json.JsonValue.Str(entry.spec.name))
+		m.Set("description", json.JsonValue.Str(entry.spec.description))
+		m.Set("arguments", json.JsonValue.Arr(args))
+		items.Push(json.JsonValue.Obj(m))
+	}
+	let result: Map[String, json.JsonValue] = [:]
+	result.Set("prompts", json.JsonValue.Arr(items))
+	json.JsonValue.Obj(result)
+}
+
+fun DispatchPromptGet(core: ^ServerCore, params: ?json.JsonValue) -> json.JsonValue ! McpError {
+	let pm = try RequireObjectParams(params)
+	let name = try RequireStringParam(pm, "name")
+	let idx = FindPromptIndex(core, name)
+	if idx < 0 { return .Err(McpError.New(.InvalidParams, "Unknown prompt")) }
+	let entry = (*core).prompts[idx]
+	var args: Map[String, String] = [:]
+	if pm.Has("arguments") {
+		match pm.Get("arguments") {
+			.Some(.Obj(am)) => {
+				for k, v in am {
+					match v {
+						.Str(s) => {
+							args.Set(k, s)
+						}
+						_ => return .Err(McpError.New(.InvalidParams, "prompt argument values must be strings"))
+					}
+				}
+			}
+			_ => return .Err(McpError.New(.InvalidParams, "arguments must be an object"))
+		}
+	}
+	for arg in entry.spec.arguments {
+		if arg.required && !args.Has(arg.name) {
+			return .Err(McpError.New(.InvalidParams, "Missing required prompt argument: " + arg.name))
+		}
+	}
+	let handler = entry.handler
+	let recovered = recover { handler(args) }
+	let pRes = match recovered {
+		.Ok(inner) => match inner {
+			.Ok(r) => r
+			.Err(e) => return .Err(e)
+		}
+		.Err(panicMsg) => return .Err(McpError.WithDetail(.InternalError, "prompt handler panicked", panicMsg))
+	}
+	let msgs: List[json.JsonValue] = []
+	for msg in pRes.messages {
+		let content: Map[String, json.JsonValue] = [:]
+		content.Set("type", json.JsonValue.Str("text"))
+		content.Set("text", json.JsonValue.Str(msg.text))
+		let mm: Map[String, json.JsonValue] = [:]
+		mm.Set("role", json.JsonValue.Str(if msg.role.Len() == 0 { "user" } else { msg.role }))
+		mm.Set("content", json.JsonValue.Obj(content))
+		msgs.Push(json.JsonValue.Obj(mm))
+	}
+	let desc = if pRes.description.Len() > 0 { pRes.description } else { entry.spec.description }
+	let result: Map[String, json.JsonValue] = [:]
+	result.Set("description", json.JsonValue.Str(desc))
+	result.Set("messages", json.JsonValue.Arr(msgs))
+	.Ok(json.JsonValue.Obj(result))
+}
+
+/// Dispatches one valid JSON-RPC request (with id) to the appropriate MCP method.
+pub fun DispatchRequest(core: ^ServerCore, msg: RpcMessage) -> json.JsonValue ! McpError {
+	let method = msg.method
+	if method == "initialize" { return DispatchInitialize(core, msg.params) }
+	if method == "ping" {
+		_ = try RequireObjectParams(msg.params)
+		return .Ok(json.JsonValue.Obj([:]))
+	}
+	if method == "notifications/initialized" {
+		return .Err(McpError.New(.InvalidRequest, "notifications/initialized must be sent as a notification"))
+	}
+	if method == "tools/list" {
+		try RequireReady(core)
+		_ = try RequireObjectParams(msg.params)
+		return .Ok(BuildToolsList(core))
+	}
+	if method == "tools/call" {
+		try RequireReady(core)
+		return DispatchToolCall(core, msg.params)
+	}
+	if method == "resources/list" {
+		try RequireReady(core)
+		_ = try RequireObjectParams(msg.params)
+		return .Ok(BuildResourcesList(core))
+	}
+	if method == "resources/read" {
+		try RequireReady(core)
+		return DispatchResourceRead(core, msg.params)
+	}
+	if method == "prompts/list" {
+		try RequireReady(core)
+		_ = try RequireObjectParams(msg.params)
+		return .Ok(BuildPromptsList(core))
+	}
+	if method == "prompts/get" {
+		try RequireReady(core)
+		return DispatchPromptGet(core, msg.params)
+	}
+	.Err(McpError.New(.MethodNotFound, "Method not found"))
+}
+
+/// Applies state transitions for MCP notifications (never produces a reply).
+pub fun HandleNotification(core: ^ServerCore, method: String, params: ?json.JsonValue) {
+	_ = params
+	if method == "notifications/initialized" {
+		if (*core).state == .InitReceived {
+			(*core).state = .Ready
+		}
+	}
+}

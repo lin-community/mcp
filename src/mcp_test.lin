@@ -1,0 +1,386 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.json
+import std.strings
+import std.testing
+
+const TEST_ADD_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"a\",\"b\"],\"properties\":{\"a\":{\"type\":\"integer\"},\"b\":{\"type\":\"integer\"}},\"additionalProperties\":false}"
+const TEST_INIT_REQUEST: String = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"lin-test\",\"version\":\"1.0.0\"}}}"
+const TEST_INITIALIZED_NOTIF: String = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+
+fun TestEmptyJsonList() -> List[json.JsonValue] {
+	let xs: List[json.JsonValue] = []
+	xs
+}
+
+fun TestAddHandler(args: json.JsonValue) -> ToolResult ! McpError {
+	let m = match args {
+		.Obj(mm) => mm
+		_ => return .Err(McpError.New(.InvalidParams, "arguments must be an object"))
+	}
+	let a = match m.Get("a") {
+		.Some(.Int(n)) => n
+		_ => 0
+	}
+	let b = match m.Get("b") {
+		.Some(.Int(n)) => n
+		_ => 0
+	}
+	.Ok(ToolResult.Text((a + b).ToString()))
+}
+
+fun TestResourceHandler(uri: String) -> ResourceContent ! McpError {
+	.Ok(ResourceContent.Text(uri, "text/plain", "hello resource"))
+}
+
+fun TestPromptHandler(args: Map[String, String]) -> PromptResult ! McpError {
+	let who = args.GetOr("who", "world")
+	.Ok(PromptResult.UserText("Greeting prompt", "Hello, " + who + "!"))
+}
+
+fun TestNewServer(t: ^testing.Test) -> McpServer {
+	let server = McpServer.New(Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, McpLimits.Default())
+	t.AssertOk(server.RegisterTool(NewTool("add", "Add two integers", TEST_ADD_SCHEMA), TestAddHandler))
+	t.AssertOk(server.RegisterResource(NewResource("docs://readme", "README", "Project readme", "text/plain"), TestResourceHandler))
+	let args: List[PromptArgument] = [NewPromptArgument("who", "Recipient name", false)]
+	t.AssertOk(server.RegisterPrompt(NewPrompt("greet", "Greeting prompt", args), TestPromptHandler))
+	server
+}
+
+fun TestParseReply(t: ^testing.Test, reply: ?String) -> json.JsonValue {
+	let raw = match reply {
+		.Some(s) => s
+		.None => {
+			t.Fail("expected a JSON-RPC reply, got none")
+			return json.JsonValue.Null
+		}
+	}
+	match json.Parse(raw) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("reply is not valid JSON: " + e.ToString())
+			json.JsonValue.Null
+		}
+	}
+}
+
+fun TestReplyMap(t: ^testing.Test, reply: ?String) -> Map[String, json.JsonValue] {
+	let v = TestParseReply(t, reply)
+	match v {
+		.Obj(m) => m
+		_ => {
+			t.Fail("reply must be a JSON object")
+			[:]
+		}
+	}
+}
+
+fun TestObjField(m: Map[String, json.JsonValue], key: String) -> Map[String, json.JsonValue] {
+	match m.Get(key) {
+		.Some(.Obj(inner)) => inner
+		_ => [:]
+	}
+}
+
+fun TestStrField(m: Map[String, json.JsonValue], key: String) -> String {
+	match m.Get(key) {
+		.Some(.Str(s)) => s
+		_ => ""
+	}
+}
+
+fun TestInitAndReady(t: ^testing.Test, server: McpServer) {
+	let reply = server.HandleMessage(TEST_INIT_REQUEST)
+	let m = TestReplyMap(t, reply)
+	let result = TestObjField(m, "result")
+	t.Equal(TestStrField(result, "protocolVersion"), "2025-06-18")
+	t.Equal(server.State().ToString(), "InitReceived")
+	match server.HandleMessage(TEST_INITIALIZED_NOTIF) {
+		.None => {}
+		.Some(_) => t.Fail("notifications/initialized must not produce a reply")
+	}
+	t.Equal(server.State().ToString(), "Ready")
+}
+
+@Test
+fun TestHandshakeAndFullMethodFlow(t: ^testing.Test) {
+	let server = TestNewServer(t)
+	// initialize response structure
+	let initResp = TestReplyMap(t, server.HandleMessage(TEST_INIT_REQUEST))
+	let result = TestObjField(initResp, "result")
+	t.Equal(TestStrField(result, "protocolVersion"), "2025-06-18")
+	let info = TestObjField(result, "serverInfo")
+	t.Equal(TestStrField(info, "name"), "lin-mcp-server")
+	t.Equal(TestStrField(info, "version"), "0.1.0")
+	let caps = TestObjField(result, "capabilities")
+	t.Assert(caps.Has("tools") && caps.Has("resources") && caps.Has("prompts"), "capabilities must advertise tools/resources/prompts")
+	t.Equal(server.State().ToString(), "InitReceived")
+
+	match server.HandleMessage(TEST_INITIALIZED_NOTIF) {
+		.None => {}
+		.Some(_) => t.Fail("notifications/initialized must not reply")
+	}
+	t.Equal(server.State().ToString(), "Ready")
+
+	// ping
+	let ping = TestReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}"))
+	let pingResult = TestObjField(ping, "result")
+	t.Equal(pingResult.Len(), 0)
+
+	// tools/list
+	let list = TestReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}"))
+	let listResult = TestObjField(list, "result")
+	let tools = match listResult.Get("tools") {
+		.Some(.Arr(items)) => items
+		_ => TestEmptyJsonList()
+	}
+	t.Equal(tools.Len(), 1)
+	match tools[0] {
+		.Obj(tm) => {
+			t.Equal(TestStrField(tm, "name"), "add")
+			t.Assert(tm.Has("inputSchema"), "tools/list entry must include inputSchema")
+		}
+		_ => t.Fail("tool entry must be an object")
+	}
+
+	// tools/call valid
+	let call = TestReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"add\",\"arguments\":{\"a\":2,\"b\":3}}}"))
+	let callResult = TestObjField(call, "result")
+	match callResult.Get("isError") {
+		.Some(.Bool(b)) => t.Assert(!b, "valid tool call must not be an error")
+		_ => t.Fail("tools/call result must include isError")
+	}
+	let content = match callResult.Get("content") {
+		.Some(.Arr(items)) => items
+		_ => TestEmptyJsonList()
+	}
+	t.Equal(content.Len(), 1)
+	match content[0] {
+		.Obj(cm) => {
+			t.Equal(TestStrField(cm, "type"), "text")
+			t.Equal(TestStrField(cm, "text"), "5")
+		}
+		_ => t.Fail("content block must be an object")
+	}
+
+	// resources/list and resources/read
+	let rlist = TestReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"resources/list\"}"))
+	let rlistRes = TestObjField(rlist, "result")
+	let resources = match rlistRes.Get("resources") {
+		.Some(.Arr(items)) => items
+		_ => TestEmptyJsonList()
+	}
+	t.Equal(resources.Len(), 1)
+	let read = TestReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/read\",\"params\":{\"uri\":\"docs://readme\"}}"))
+	let readRes = TestObjField(read, "result")
+	let contents = match readRes.Get("contents") {
+		.Some(.Arr(items)) => items
+		_ => TestEmptyJsonList()
+	}
+	t.Equal(contents.Len(), 1)
+	match contents[0] {
+		.Obj(cm) => {
+			t.Equal(TestStrField(cm, "uri"), "docs://readme")
+			t.Equal(TestStrField(cm, "text"), "hello resource")
+		}
+		_ => t.Fail("resource content must be an object")
+	}
+
+	// prompts/list and prompts/get
+	let plist = TestReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"prompts/list\"}"))
+	let plistRes = TestObjField(plist, "result")
+	let prompts = match plistRes.Get("prompts") {
+		.Some(.Arr(items)) => items
+		_ => TestEmptyJsonList()
+	}
+	t.Equal(prompts.Len(), 1)
+	let get = TestReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"prompts/get\",\"params\":{\"name\":\"greet\",\"arguments\":{\"who\":\"Lin\"}}}"))
+	let getRes = TestObjField(get, "result")
+	let msgs = match getRes.Get("messages") {
+		.Some(.Arr(items)) => items
+		_ => TestEmptyJsonList()
+	}
+	t.Equal(msgs.Len(), 1)
+	match msgs[0] {
+		.Obj(mm) => {
+			t.Equal(TestStrField(mm, "role"), "user")
+			let msgContent = TestObjField(mm, "content")
+			t.Equal(TestStrField(msgContent, "text"), "Hello, Lin!")
+		}
+		_ => t.Fail("prompt message must be an object")
+	}
+}
+
+@Test
+fun TestBatchRequestsAndNotificationNoReply(t: ^testing.Test) {
+	let server = TestNewServer(t)
+	TestInitAndReady(t, server)
+	let batch = "[" + "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"ping\"}," + "{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}," + "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/list\"}" + "]"
+	let reply = server.HandleMessage(batch)
+	let arr = match TestParseReply(t, reply) {
+		.Arr(items) => items
+		_ => {
+			t.Fail("batch reply must be an array")
+			TestEmptyJsonList()
+		}
+	}
+	t.Equal(arr.Len(), 2)
+	match arr[0] {
+		.Obj(m) => {
+			match m.Get("id") {
+				.Some(.Int(n)) => t.Equal(n, 10)
+				_ => t.Fail("first batch response must preserve integer id 10")
+			}
+		}
+		_ => t.Fail("batch response item must be an object")
+	}
+	match arr[1] {
+		.Obj(m) => {
+			match m.Get("id") {
+				.Some(.Int(n)) => t.Equal(n, 11)
+				_ => t.Fail("second batch response must preserve integer id 11")
+			}
+		}
+		_ => t.Fail("batch response item must be an object")
+	}
+	// All-notification batch and single notification produce no reply.
+	let notifBatch = "[{\"jsonrpc\":\"2.0\",\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}]"
+	match server.HandleMessage(notifBatch) {
+		.None => {}
+		.Some(_) => t.Fail("all-notification batch must not reply")
+	}
+	match server.HandleMessage("{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}") {
+		.None => {}
+		.Some(_) => t.Fail("notification must not reply")
+	}
+	match server.HandleMessage("{\"jsonrpc\":\"2.0\",\"method\":\"unknown/notification\"}") {
+		.None => {}
+		.Some(_) => t.Fail("unknown notification must not reply")
+	}
+}
+
+@Test
+fun TestProtocolVersionNegotiation(t: ^testing.Test) {
+	let serverA = McpServer.New(Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, McpLimits.Default())
+	let reqA = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"old\",\"version\":\"1\"}}}"
+	let resA = TestObjField(TestReplyMap(t, serverA.HandleMessage(reqA)), "result")
+	t.Equal(TestStrField(resA, "protocolVersion"), "2025-03-26")
+
+	let serverB = McpServer.New(Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, McpLimits.Default())
+	let reqB = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2099-01-01\",\"capabilities\":{},\"clientInfo\":{\"name\":\"future\",\"version\":\"1\"}}}"
+	let resB = TestObjField(TestReplyMap(t, serverB.HandleMessage(reqB)), "result")
+	t.Equal(TestStrField(resB, "protocolVersion"), LATEST_PROTOCOL_VERSION)
+}
+
+@Test
+fun TestClientServerRoundTrip(t: ^testing.Test) {
+	let server = TestNewServer(t)
+	let client = McpClient.New()
+	let initReq = t.AssertOk(client.InitializeRequest())
+	t.Equal(client.PendingCount(), 1)
+	let initReply = TestResponseToString(t, server.HandleMessage(initReq))
+	let outcome = t.AssertOk(client.HandleMessage(initReply))
+	t.Equal(outcome.responses.Len(), 1)
+	t.Equal(client.PendingCount(), 0)
+	let initNotif = t.AssertOk(client.InitializedNotification())
+	match server.HandleMessage(initNotif) {
+		.None => {}
+		.Some(_) => t.Fail("client initialized notification must not reply")
+	}
+	let callReq = t.AssertOk(client.CallToolRequest("add", json.JsonValue.Obj(["a": json.JsonValue.Int(20), "b": json.JsonValue.Int(22)])))
+	let callReply = TestResponseToString(t, server.HandleMessage(callReq))
+	let callOutcome = t.AssertOk(client.HandleMessage(callReply))
+	t.Equal(callOutcome.responses.Len(), 1)
+	match callOutcome.responses[0].Result() {
+		.Some(.Obj(rm)) => {
+			let content = match rm.Get("content") {
+				.Some(.Arr(items)) => items
+				_ => TestEmptyJsonList()
+			}
+			match content[0] {
+				.Obj(cm) => t.Equal(TestStrField(cm, "text"), "42")
+				_ => t.Fail("client call result content must be object")
+			}
+		}
+		_ => t.Fail("client response must carry result object")
+	}
+
+	// Server-initiated request and notification are surfaced separately.
+	let srvReq = "{\"jsonrpc\":\"2.0\",\"id\":\"srv-1\",\"method\":\"roots/list\"}"
+	let srvNotif = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}"
+	let batch = "[" + srvReq + "," + srvNotif + "]"
+	let inbound = t.AssertOk(client.HandleMessage(batch))
+	t.Equal(inbound.serverRequests.Len(), 1)
+	t.Equal(inbound.notifications.Len(), 1)
+	t.Equal(inbound.serverRequests[0].id.Key(), "s:srv-1")
+	t.Equal(inbound.notifications[0].method, "notifications/tools/list_changed")
+}
+
+fun TestResponseToString(t: ^testing.Test, reply: ?String) -> String {
+	match reply {
+		.Some(s) => s
+		.None => {
+			t.Fail("expected reply")
+			""
+		}
+	}
+}
+
+@Test
+fun TestJsonRpcEncodeDecodeRoundTrip(t: ^testing.Test) {
+	let limits = McpLimits.Default()
+	let req = EncodeRequest(JsonRpcId.Int(7), "ping", .None)
+	let doc = t.AssertOk(ParseDocument(req, limits))
+	t.Assert(!doc.isBatch)
+	t.Equal(doc.messages.Len(), 1)
+	t.Assert(doc.messages[0].valid, "encoded request must parse")
+	t.Equal(doc.messages[0].method, "ping")
+	match doc.messages[0].id {
+		.Some(v) => t.Equal(v.Key(), "i:7")
+		.None => t.Fail("request id missing")
+	}
+	t.Assert(JsonRpcId.Int(1).Key() != JsonRpcId.Str("1").Key(), "int and string ids must not collide")
+
+	let resp = EncodeResultResponse(JsonRpcId.Str("abc"), json.JsonValue.Obj(["ok": json.JsonValue.Bool(true)]))
+	let rdoc = t.AssertOk(ParseDocument(resp, limits))
+	t.Assert(rdoc.messages[0].valid && rdoc.messages[0].isResponse, "encoded response must parse as response")
+	match rdoc.messages[0].id {
+		.Some(v) => t.Equal(v.Key(), "s:abc")
+		.None => t.Fail("response id missing")
+	}
+
+	let notif = EncodeNotification("notifications/initialized", .None)
+	let ndoc = t.AssertOk(ParseDocument(notif, limits))
+	t.Assert(!ndoc.messages[0].hasId, "notification must not have id")
+
+	let errText = EncodeErrorResponse(.None, McpError.WithDetail(.InternalError, "hidden", "secret stack"), false)
+	t.Assert(!errText.Contains("secret stack"), "internal detail must be hidden by default")
+	let edoc = t.AssertOk(ParseDocument(errText, limits))
+	match edoc.messages[0].error {
+		.Some(e) => {
+			t.Equal(e.code, -32603)
+			t.Equal(e.message, "Internal error")
+		}
+		.None => t.Fail("error response must carry error object")
+	}
+}
+
+@Test
+fun TestDefaultLimits(t: ^testing.Test) {
+	let limits = McpLimits.Default()
+	t.Equal(limits.maxMessageBytes, 4194304)
+	t.Equal(limits.maxTools, 256)
+	t.Equal(limits.maxResources, 512)
+	t.Equal(limits.maxPrompts, 256)
+	t.Equal(limits.maxPendingRequests, 256)
+	let ok = ValidateLimits(limits)
+	match ok {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("default limits must validate: " + e.ToString())
+	}
+	let bad = McpLimits{ maxTools: 0 }
+	match ValidateLimits(bad) {
+		.Ok(_) => t.Fail("maxTools=0 must be rejected")
+		.Err(e) => t.Equal(e.kind.ToString(), "InvalidConfig")
+	}
+}

@@ -1,0 +1,65 @@
+//! Protocol version constants, hard budgets (`McpLimits`), and server/client options.
+
+/// MCP protocol revision 2025-03-26.
+pub const PROTOCOL_VERSION_2025_03_26: String = "2025-03-26"
+/// MCP protocol revision 2025-06-18.
+pub const PROTOCOL_VERSION_2025_06_18: String = "2025-06-18"
+/// Latest protocol revision implemented by this package.
+pub const LATEST_PROTOCOL_VERSION: String = "2025-06-18"
+/// Package version aligned with `lin.toml`.
+pub const VERSION: String = "0.1.0"
+
+/// Validates that every budget is a positive integer.
+pub fun ValidateLimits(limits: McpLimits) -> Unit ! McpError {
+	if limits.maxMessageBytes < 1 {
+		return .Err(McpError.New(.InvalidConfig, "maxMessageBytes must be >= 1"))
+	}
+	if limits.maxTools < 1 {
+		return .Err(McpError.New(.InvalidConfig, "maxTools must be >= 1"))
+	}
+	if limits.maxResources < 1 {
+		return .Err(McpError.New(.InvalidConfig, "maxResources must be >= 1"))
+	}
+	if limits.maxPrompts < 1 {
+		return .Err(McpError.New(.InvalidConfig, "maxPrompts must be >= 1"))
+	}
+	if limits.maxPendingRequests < 1 {
+		return .Err(McpError.New(.InvalidConfig, "maxPendingRequests must be >= 1"))
+	}
+	.Ok(.())
+}
+
+/// Returns `true` when `version` is one of the supported MCP revisions.
+pub fun IsSupportedProtocolVersion(version: String) -> Bool {
+	version == PROTOCOL_VERSION_2025_03_26 || version == PROTOCOL_VERSION_2025_06_18
+}
+
+/// Echoes a supported client version or falls back to the latest supported revision.
+pub fun NegotiateProtocolVersion(requested: String) -> String {
+	if IsSupportedProtocolVersion(requested) { return requested }
+	LATEST_PROTOCOL_VERSION
+}
+
+/// Server or client implementation identity sent during `initialize`.
+pub struct Implementation {
+	pub name: String
+	pub version: String
+}
+
+/// Options for `McpServer.NewWith`.
+pub struct ServerOptions {
+	pub name: String = "lin-mcp-server"
+	pub version: String = "0.1.0"
+	pub instructions: String = ""
+	/// When `false` (default), internal handler errors/panics hide details from clients.
+	pub exposeInternalErrors: Bool = false
+	pub limits: McpLimits = McpLimits{}
+}
+
+/// Options for `McpClient.NewWith`.
+pub struct ClientOptions {
+	pub name: String = "lin-mcp-client"
+	pub version: String = "0.1.0"
+	pub protocolVersion: String = "2025-06-18"
+	pub limits: McpLimits = McpLimits{}
+}

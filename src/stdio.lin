@@ -1,0 +1,196 @@
+//! Line-delimited UTF-8 JSON stdio transport: strict bounded framing and a thin IO loop.
+//!
+//! Protocol messages are the only bytes written to stdout; no debug logging is ever
+//! emitted to stdout by this module.
+
+@file:When(BuildTarget.HAS_PROCESS)
+
+import std.io
+import std.os
+import std.strings
+
+/// Event produced by `StdioFramer` for one newline-delimited line.
+pub enum StdioFrame {
+	Message(String)
+	LimitExceeded
+	InvalidUtf8
+}
+
+/// Bounded incremental line framer for newline-delimited UTF-8 JSON-RPC messages.
+pub struct StdioFramer {
+	maxMessageBytes: I64
+	buf: List[U8]
+	overflow: Bool
+}
+
+fun MakeFramer(maxMessageBytes: I64) -> StdioFramer {
+	StdioFramer{ maxMessageBytes: maxMessageBytes; buf: []; overflow: false }
+}
+
+fun TakeFramerLine(maxBytes: I64, buf: List[U8], overflow: Bool) -> StdioFrame {
+	if overflow { return StdioFrame.LimitExceeded }
+	var len = buf.Len()
+	if len > 0 && buf[len - 1] == b'\r' {
+		len -= 1
+	}
+	if len > maxBytes { return StdioFrame.LimitExceeded }
+	let bytes = buf.AsSlice()
+	let slice = bytes[0..len]
+	let line = String.FromBytes(slice)
+	if !line.IsValidUtf8() { return StdioFrame.InvalidUtf8 }
+	StdioFrame.Message(line)
+}
+
+def StdioFramer {
+	/// Creates a framer with the default `McpLimits` message budget (4 MiB).
+	pub fun New() -> StdioFramer {
+		MakeFramer(McpLimits.Default().maxMessageBytes)
+	}
+
+	/// Creates a framer with an explicit positive `maxMessageBytes` budget.
+	pub fun NewWith(maxMessageBytes: I64) -> StdioFramer ! McpError {
+		if maxMessageBytes < 1 {
+			return .Err(McpError.New(.InvalidConfig, "maxMessageBytes must be >= 1"))
+		}
+		.Ok(MakeFramer(maxMessageBytes))
+	}
+
+	/// Feeds a chunk of bytes and returns all completed line frames.
+	pub fun Feed(var self, chunk: Slice[U8]) -> List[StdioFrame] {
+		let out: List[StdioFrame] = []
+		var i: I64 = 0
+		for i < chunk.Len() {
+			let b = chunk[i]
+			if b == b'\n' {
+				let frame = TakeFramerLine(self.maxMessageBytes, self.buf, self.overflow)
+				self.buf.Clear()
+				self.overflow = false
+				out.Push(frame)
+			} else if !self.overflow {
+				if self.buf.Len() >= self.maxMessageBytes + 1 {
+					self.overflow = true
+					self.buf.Clear()
+				} else {
+					self.buf.Push(b)
+				}
+			}
+			i += 1
+		}
+		out
+	}
+
+	/// Flushes a final unterminated line at EOF, if any bytes are buffered.
+	pub fun Flush(var self) -> List[StdioFrame] {
+		let out: List[StdioFrame] = []
+		if self.overflow || self.buf.Len() > 0 {
+			let frame = TakeFramerLine(self.maxMessageBytes, self.buf, self.overflow)
+			self.buf.Clear()
+			self.overflow = false
+			out.Push(frame)
+		}
+		out
+	}
+
+	/// Clears buffered state without emitting frames.
+	pub fun Reset(var self) {
+		self.buf.Clear()
+		self.overflow = false
+	}
+}
+
+/// Encodes one JSON-RPC message as a single newline-terminated stdio line.
+///
+/// Rejects messages exceeding `limits.maxMessageBytes` with `.LimitExceeded` and
+/// rejects raw CR/LF bytes that would break line framing.
+pub fun EncodeStdioMessage(msg: String, limits: McpLimits) -> String ! McpError {
+	try ValidateMessageSize(msg, limits)
+	if HasCRLF(msg) {
+		return .Err(McpError.New(.InvalidParams, "stdio message must be single-line JSON"))
+	}
+	.Ok(msg + "\n")
+}
+
+fun WriteStdioLine(line: String) {
+	os.WriteStdout(line)
+	os.FlushStdout()
+}
+
+fun FallbackErrorLine() -> String {
+	"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}\n"
+}
+
+fun FrameErrorLine(err: McpError, limits: McpLimits) -> String {
+	let resp = EncodeErrorResponse(.None, err, false)
+	match EncodeStdioMessage(resp, limits) {
+		.Ok(line) => line
+		.Err(_) => {
+			// When maxMessageBytes is tiny, still emit a bounded protocol error line (never logs).
+			FallbackErrorLine()
+		}
+	}
+}
+
+/// Converts input frames into newline-terminated protocol output lines without doing I/O.
+/// Every returned line is a single-line JSON-RPC response; notifications produce no line.
+fun FrameOutputLines(server: McpServer, frames: List[StdioFrame], limits: McpLimits) -> List[String] {
+	let lines: List[String] = []
+	for frame in frames {
+		match frame {
+			.Message(raw) => {
+				match server.HandleMessage(raw) {
+					.Some(resp) => {
+						match EncodeStdioMessage(resp, limits) {
+							.Ok(line) => lines.Push(line)
+							.Err(e) => lines.Push(FrameErrorLine(e, limits))
+						}
+					}
+					.None => {}
+				}
+			}
+			.LimitExceeded => lines.Push(FrameErrorLine(McpError.New(.LimitExceeded, "message exceeds maxMessageBytes"), limits))
+			.InvalidUtf8 => lines.Push(FrameErrorLine(McpError.New(.ParseError, "stdio line is not valid UTF-8"), limits))
+		}
+	}
+	lines
+}
+
+fun ProcessFrames(server: McpServer, frames: List[StdioFrame], limits: McpLimits) {
+	let lines = FrameOutputLines(server, frames, limits)
+	for line in lines {
+		WriteStdioLine(line)
+	}
+}
+
+/// Runs a blocking line-delimited JSON-RPC loop over process stdin/stdout.
+///
+/// Only JSON-RPC responses are written to stdout. `LimitExceeded` lines produce a
+/// `-32600` error response and invalid UTF-8 lines produce `-32700`.
+pub fun ServeStdio(server: McpServer) -> Unit ! McpError {
+	let limits = server.Limits()
+	var framer = match StdioFramer.NewWith(limits.maxMessageBytes) {
+		.Ok(f) => f
+		.Err(e) => return .Err(e)
+	}
+	var stdin = os.Stdin.New()
+	var chunk: List[U8] = []
+	for true {
+		chunk.Clear()
+		match stdin.Read(chunk, 4096) {
+			.Ok(n) => {
+				if n == 0 {
+					let tail = framer.Flush()
+					ProcessFrames(server, tail, limits)
+					break
+				}
+				let frames = framer.Feed(chunk.AsSlice())
+				ProcessFrames(server, frames, limits)
+			}
+			.Err(e) => {
+				if e.kind == .Interrupted { continue }
+				return .Err(McpError.WithDetail(.Io, "stdin read failed", e.ToString()))
+			}
+		}
+	}
+	os.FlushStdout()
+	.Ok(.())
+}

@@ -1,0 +1,286 @@
+//! Sans-IO JSON-RPC 2.0 codec for MCP: strict raw-size check, duplicate-key/trailing
+//! garbage rejection, batching, and compact deterministic-ish response encoding.
+
+import std.json
+import std.strings
+
+/// Checks the raw message byte budget before any JSON parsing occurs.
+pub fun ValidateMessageSize(raw: String, limits: McpLimits) -> Unit ! McpError {
+	if limits.maxMessageBytes < 1 {
+		return .Err(McpError.New(.InvalidConfig, "maxMessageBytes must be >= 1"))
+	}
+	if raw.Len() > limits.maxMessageBytes {
+		return .Err(McpError.WithDetail(.LimitExceeded, "message exceeds maxMessageBytes", raw.Len().ToString() + " > " + limits.maxMessageBytes.ToString()))
+	}
+	.Ok(.())
+}
+
+fun ParseIdValue(v: json.JsonValue) -> ?JsonRpcId {
+	match v {
+		.Str(s) => .Some(JsonRpcId.Str(s))
+		.Int(n) => .Some(JsonRpcId.Int(n))
+		.Null => .Some(JsonRpcId.Null)
+		_ => .None
+	}
+}
+
+/// Parses a JSON-RPC id value (`string`, `integer`, or `null`), returning `.None` otherwise.
+pub fun ParseJsonRpcId(v: json.JsonValue) -> ?JsonRpcId {
+	ParseIdValue(v)
+}
+
+fun InvalidRpc(reason: String) -> RpcMessage {
+	RpcMessage{ valid: false; reason: reason }
+}
+
+fun ParseRequestObject(m: Map[String, json.JsonValue], method: String) -> RpcMessage {
+	var hasId = false
+	var id: ?JsonRpcId = .None
+	if m.Has("id") {
+		hasId = true
+		let idv = m.GetOr("id", json.JsonValue.Null)
+		match ParseIdValue(idv) {
+			.Some(pid) => {
+				id = .Some(pid)
+			}
+			.None => {
+				return InvalidRpc("id must be a string, integer, or null")
+			}
+		}
+	}
+	var params: ?json.JsonValue = .None
+	if m.Has("params") {
+		match m.Get("params") {
+			.Some(.Null) => {}
+			.Some(.Obj(_)) => {
+				params = .Some(m.GetOr("params", json.JsonValue.Null))
+			}
+			.Some(.Arr(_)) => {
+				params = .Some(m.GetOr("params", json.JsonValue.Null))
+			}
+			_ => {
+				return InvalidRpc("params must be an object or array")
+			}
+		}
+	}
+	RpcMessage{
+		valid: true
+		isResponse: false
+		hasId: hasId
+		id: id
+		method: method
+		params: params
+	}
+}
+
+fun ParseErrorObject(m: Map[String, json.JsonValue], id: JsonRpcId) -> RpcMessage {
+	var code: I64 = 0
+	match m.Get("code") {
+		.Some(.Int(n)) => {
+			code = n
+		}
+		_ => {
+			return InvalidRpc("error.code must be an integer")
+		}
+	}
+	var message = ""
+	match m.Get("message") {
+		.Some(.Str(s)) => {
+			message = s
+		}
+		_ => {
+			return InvalidRpc("error.message must be a string")
+		}
+	}
+	let data: ?json.JsonValue = m.Get("data")
+	return RpcMessage{
+		valid: true
+		isResponse: true
+		hasId: true
+		id: .Some(id)
+		error: .Some(JsonRpcError{ code: code; message: message; data: data })
+	}
+}
+
+fun ParseResponseObject(m: Map[String, json.JsonValue], hasResult: Bool, hasError: Bool) -> RpcMessage {
+	if hasResult && hasError {
+		return InvalidRpc("response cannot contain both result and error")
+	}
+	if !m.Has("id") { return InvalidRpc("response must contain id") }
+	let id = match ParseIdValue(m.GetOr("id", json.JsonValue.Null)) {
+		.Some(pid) => pid
+		.None => return InvalidRpc("response id must be a string, integer, or null")
+	}
+	if hasResult {
+		let result = m.GetOr("result", json.JsonValue.Null)
+		return RpcMessage{
+			valid: true
+			isResponse: true
+			hasId: true
+			id: .Some(id)
+			result: .Some(result)
+		}
+	}
+	match m.Get("error") {
+		.Some(.Obj(em)) => ParseErrorObject(em, id)
+		_ => InvalidRpc("error must be an object")
+	}
+}
+
+/// Parses one decoded JSON value into an `RpcMessage` (structural JSON-RPC validation).
+pub fun ParseJsonRpcMessageValue(v: json.JsonValue) -> RpcMessage {
+	let m = match v {
+		.Obj(entries) => entries
+		_ => return InvalidRpc("JSON-RPC message must be an object")
+	}
+	let verOk = match m.Get("jsonrpc") {
+		.Some(.Str(s)) => s == "2.0"
+		_ => false
+	}
+	if !verOk { return InvalidRpc("jsonrpc must be \"2.0\"") }
+	let hasMethod = m.Has("method")
+	let hasResult = m.Has("result")
+	let hasError = m.Has("error")
+	if hasMethod && (hasResult || hasError) {
+		return InvalidRpc("message cannot contain both method and result/error")
+	}
+	if hasMethod {
+		let method = match m.Get("method") {
+			.Some(.Str(s)) => s
+			_ => return InvalidRpc("method must be a string")
+		}
+		if method.Len() == 0 { return InvalidRpc("method must not be empty") }
+		return ParseRequestObject(m, method)
+	}
+	if hasResult || hasError { return ParseResponseObject(m, hasResult, hasError) }
+	InvalidRpc("message must contain method or result/error")
+}
+
+/// Parses a raw JSON-RPC document (single object or batch array) under `limits`.
+pub fun ParseDocument(raw: String, limits: McpLimits) -> RpcDocument ! McpError {
+	try ValidateMessageSize(raw, limits)
+	let opts = json.ParseOptions{ allowDuplicateKeys: false; maxDepth: 128 }
+	match json.ParseWith(raw, opts) {
+		.Ok(v) => {
+			match v {
+				.Arr(items) => {
+					if items.Len() == 0 {
+						return .Err(McpError.New(.InvalidRequest, "empty JSON-RPC batch"))
+					}
+					let msgs: List[RpcMessage] = []
+					for item in items {
+						msgs.Push(ParseJsonRpcMessageValue(item))
+					}
+					.Ok(RpcDocument{ isBatch: true; messages: msgs })
+				}
+				.Obj(_) => {
+					.Ok(RpcDocument{ isBatch: false; messages: [ParseJsonRpcMessageValue(v)] })
+				}
+				_ => .Err(McpError.New(.InvalidRequest, "JSON-RPC message must be an object or array"))
+			}
+		}
+		.Err(e) => {
+			match e.kind {
+				.MaxDepthExceeded => .Err(McpError.New(.LimitExceeded, "JSON nesting exceeds maxDepth"))
+				_ => .Err(McpError.WithDetail(.ParseError, "invalid JSON", e.ToString()))
+			}
+		}
+	}
+}
+
+/// Encodes a JSON-RPC success response with `result`.
+pub fun EncodeResultResponse(id: JsonRpcId, result: json.JsonValue) -> String {
+	let root: Map[String, json.JsonValue] = [:]
+	root.Set("jsonrpc", json.JsonValue.Str("2.0"))
+	root.Set("id", id.ToJson())
+	root.Set("result", result)
+	json.JsonValue.Obj(root).Stringify()
+}
+
+/// Encodes a JSON-RPC error response with explicit code/message/optional data.
+pub fun EncodeErrorWithData(id: ?JsonRpcId, code: I64, message: String, data: ?json.JsonValue) -> String {
+	let errMap: Map[String, json.JsonValue] = [:]
+	errMap.Set("code", json.JsonValue.Int(code))
+	errMap.Set("message", json.JsonValue.Str(message))
+	match data {
+		.Some(d) => {
+			errMap.Set("data", d)
+		}
+		.None => {}
+	}
+	let idVal = match id {
+		.Some(i) => i.ToJson()
+		.None => json.JsonValue.Null
+	}
+	let root: Map[String, json.JsonValue] = [:]
+	root.Set("jsonrpc", json.JsonValue.Str("2.0"))
+	root.Set("id", idVal)
+	root.Set("error", json.JsonValue.Obj(errMap))
+	json.JsonValue.Obj(root).Stringify()
+}
+
+/// Encodes a structured `McpError` as a JSON-RPC error response; internal details are hidden
+/// unless `exposeInternal` is `true`.
+pub fun EncodeErrorResponse(id: ?JsonRpcId, err: McpError, exposeInternal: Bool) -> String {
+	let code = JsonRpcCodeFor(err.kind)
+	var msg = err.message
+	if msg.Len() == 0 {
+		msg = DefaultErrorMessage(err.kind)
+	}
+	if err.kind == .InternalError && !exposeInternal {
+		msg = "Internal error"
+	}
+	let dataMap: Map[String, json.JsonValue] = [:]
+	dataMap.Set("kind", json.JsonValue.Str(err.kind.ToString()))
+	if exposeInternal {
+		if err.detail.Len() > 0 {
+			dataMap.Set("detail", json.JsonValue.Str(err.detail))
+		}
+	}
+	EncodeErrorWithData(id, code, msg, .Some(json.JsonValue.Obj(dataMap)))
+}
+
+/// Encodes a JSON-RPC request (with id) compactly.
+pub fun EncodeRequest(id: JsonRpcId, method: String, params: ?json.JsonValue) -> String {
+	let root: Map[String, json.JsonValue] = [:]
+	root.Set("jsonrpc", json.JsonValue.Str("2.0"))
+	root.Set("id", id.ToJson())
+	root.Set("method", json.JsonValue.Str(method))
+	match params {
+		.Some(p) => {
+			root.Set("params", p)
+		}
+		.None => {}
+	}
+	json.JsonValue.Obj(root).Stringify()
+}
+
+/// Encodes a JSON-RPC notification (no id) compactly.
+pub fun EncodeNotification(method: String, params: ?json.JsonValue) -> String {
+	let root: Map[String, json.JsonValue] = [:]
+	root.Set("jsonrpc", json.JsonValue.Str("2.0"))
+	root.Set("method", json.JsonValue.Str(method))
+	match params {
+		.Some(p) => {
+			root.Set("params", p)
+		}
+		.None => {}
+	}
+	json.JsonValue.Obj(root).Stringify()
+}
+
+/// Wraps already-encoded response objects into a JSON-RPC batch array string.
+pub fun EncodeBatchResponses(responses: List[String]) -> String {
+	let sb = StringBuilder.WithCapacity(64 + responses.Len() * 64)
+	sb.Append("[")
+	var i: I64 = 0
+	for i < responses.Len() {
+		if i > 0 {
+			sb.Append(",")
+		}
+		sb.Append(responses[i])
+		i += 1
+	}
+	sb.Append("]")
+	sb.Build()
+}

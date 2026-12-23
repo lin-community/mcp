@@ -1,0 +1,320 @@
+//! MCP server state, registration, hard budgets, and JSON-RPC message handling.
+
+import json_schema
+import std.json
+import std.strings
+
+/// MCP session lifecycle state.
+pub enum SessionState {
+	Uninitialized
+	InitReceived
+	Ready
+}
+
+def SessionState: ToString {
+	/// Returns the canonical session state name.
+	pub fun ToString(self) -> String {
+		match self {
+			.Uninitialized => "Uninitialized"
+			.InitReceived => "InitReceived"
+			.Ready => "Ready"
+		}
+	}
+}
+
+/// Boxed mutable server state shared by copies of an `McpServer` handle.
+struct ServerCore {
+	opts: ServerOptions
+	tools: List[ToolEntry]
+	resources: List[ResourceEntry]
+	prompts: List[PromptEntry]
+	state: SessionState
+}
+
+/// Sans-IO MCP server with explicit tool/resource/prompt registries and hard budgets.
+///
+/// All registries and the session state are protected by an internal `Channel[Bool]`
+/// mutex, so concurrent `HandleMessage` calls are race-free. Handlers run while the
+/// server lock is held and must not call back into the same server instance.
+pub struct McpServer {
+	core: ^ServerCore
+	lock: McpLock
+}
+
+fun MakeServer(opts: ServerOptions) -> McpServer {
+	let core = box ServerCore{
+		opts: opts
+		tools: []
+		resources: []
+		prompts: []
+		state: .Uninitialized
+	}
+	McpServer{ core: core; lock: McpLock.New() }
+}
+
+fun FindToolIndex(core: ^ServerCore, name: String) -> I64 {
+	let tools = (*core).tools
+	var i: I64 = 0
+	for i < tools.Len() {
+		if tools[i].spec.name == name { return i }
+		i += 1
+	}
+	-1
+}
+
+fun FindResourceIndex(core: ^ServerCore, uri: String) -> I64 {
+	let resources = (*core).resources
+	var i: I64 = 0
+	for i < resources.Len() {
+		if resources[i].spec.uri == uri { return i }
+		i += 1
+	}
+	-1
+}
+
+fun FindPromptIndex(core: ^ServerCore, name: String) -> I64 {
+	let prompts = (*core).prompts
+	var i: I64 = 0
+	for i < prompts.Len() {
+		if prompts[i].spec.name == name { return i }
+		i += 1
+	}
+	-1
+}
+
+fun IsValidResourceUri(uri: String) -> Bool {
+	let n = uri.Len()
+	if n < 1 || n > 2048 { return false }
+	var i: I64 = 0
+	for i < n {
+		let b = uri.ByteAt(i)
+		if b <= 0x20u8 || b == 0x7Fu8 { return false }
+		i += 1
+	}
+	true
+}
+
+fun IsValidDisplayName(name: String) -> Bool {
+	let n = name.Len()
+	if n < 1 || n > 256 { return false }
+	if HasCRLF(name) { return false }
+	var i: I64 = 0
+	for i < n {
+		if name.ByteAt(i) == 0u8 { return false }
+		i += 1
+	}
+	true
+}
+
+def McpServer {
+	/// Creates a server from implementation identity and hard budgets.
+	pub fun New(info: Implementation, limits: McpLimits) -> McpServer {
+		MakeServer(ServerOptions{ name: info.name; version: info.version; limits: limits })
+	}
+
+	/// Creates a server with custom identity, limits, instructions, and error policy.
+	pub fun NewWith(opts: ServerOptions) -> McpServer ! McpError {
+		try ValidateLimits(opts.limits)
+		if opts.name.Len() == 0 {
+			return .Err(McpError.New(.InvalidConfig, "server name must not be empty"))
+		}
+		if opts.version.Len() == 0 {
+			return .Err(McpError.New(.InvalidConfig, "server version must not be empty"))
+		}
+		.Ok(MakeServer(opts))
+	}
+
+	/// Registers a tool, compiling and validating its `inputSchema` with `json-schema`.
+	pub fun RegisterTool(self, spec: ToolDef, handler: ToolHandler) -> Unit ! McpError {
+		self.lock.Lock()
+		let res = RegisterToolUnlocked(self.core, spec, handler)
+		self.lock.Unlock()
+		res
+	}
+
+	/// Registers a resource with its read handler.
+	pub fun RegisterResource(self, spec: ResourceDef, handler: ResourceHandler) -> Unit ! McpError {
+		self.lock.Lock()
+		let res = RegisterResourceUnlocked(self.core, spec, handler)
+		self.lock.Unlock()
+		res
+	}
+
+	/// Registers a prompt with its get handler.
+	pub fun RegisterPrompt(self, spec: PromptDef, handler: PromptHandler) -> Unit ! McpError {
+		self.lock.Lock()
+		let res = RegisterPromptUnlocked(self.core, spec, handler)
+		self.lock.Unlock()
+		res
+	}
+
+	/// Returns a copy of the active limits.
+	pub fun Limits(self) -> McpLimits {
+		(*self.core).opts.limits
+	}
+
+	/// Returns whether internal handler details are exposed to clients.
+	pub fun ExposeInternalErrors(self) -> Bool {
+		(*self.core).opts.exposeInternalErrors
+	}
+
+	/// Returns the current session state.
+	pub fun State(self) -> SessionState {
+		self.lock.Lock()
+		let st = (*self.core).state
+		self.lock.Unlock()
+		st
+	}
+
+	/// Returns the number of registered tools.
+	pub fun ToolCount(self) -> I64 {
+		self.lock.Lock()
+		let n = (*self.core).tools.Len()
+		self.lock.Unlock()
+		n
+	}
+
+	/// Returns the number of registered resources.
+	pub fun ResourceCount(self) -> I64 {
+		self.lock.Lock()
+		let n = (*self.core).resources.Len()
+		self.lock.Unlock()
+		n
+	}
+
+	/// Returns the number of registered prompts.
+	pub fun PromptCount(self) -> I64 {
+		self.lock.Lock()
+		let n = (*self.core).prompts.Len()
+		self.lock.Unlock()
+		n
+	}
+
+	/// Handles one raw JSON-RPC message or batch and returns the serialized reply, or
+	/// `.None` for notifications / all-notification batches. Protocol errors are
+	/// returned as JSON-RPC error responses and never thrown.
+	pub fun HandleMessage(self, raw: String) -> ?String {
+		self.lock.Lock()
+		let res = HandleMessageUnlocked(self.core, raw)
+		self.lock.Unlock()
+		match res {
+			.Ok(reply) => reply
+			.Err(err) => .Some(EncodeErrorResponse(.None, err, (*self.core).opts.exposeInternalErrors))
+		}
+	}
+
+	/// Like `HandleMessage`, but returns structured `.Err(McpError)` for parse/size/limit
+	/// failures (including `.LimitExceeded` when raw exceeds `maxMessageBytes`).
+	pub fun HandleMessageChecked(self, raw: String) -> ?String ! McpError {
+		self.lock.Lock()
+		let res = HandleMessageUnlocked(self.core, raw)
+		self.lock.Unlock()
+		res
+	}
+}
+
+fun RegisterToolUnlocked(core: ^ServerCore, spec: ToolDef, handler: ToolHandler) -> Unit ! McpError {
+	if !IsValidMcpName(spec.name) {
+		return .Err(McpError.New(.InvalidParams, "tool name must be 1..128 chars of [A-Za-z0-9_.-]"))
+	}
+	if FindToolIndex(core, spec.name) >= 0 {
+		return .Err(McpError.New(.AlreadyExists, "duplicate tool name: " + spec.name))
+	}
+	if (*core).tools.Len() >= (*core).opts.limits.maxTools {
+		return .Err(McpError.New(.LimitExceeded, "maxTools exceeded"))
+	}
+	let schemaValue = match json.Parse(spec.inputSchema) {
+		.Ok(v) => v
+		.Err(e) => return .Err(McpError.WithDetail(.InvalidConfig, "invalid inputSchema JSON for tool " + spec.name, e.ToString()))
+	}
+	let compiled = match json_schema.CompileValue(schemaValue) {
+		.Ok(c) => c
+		.Err(e) => return .Err(McpError.WithDetail(.InvalidConfig, "invalid inputSchema for tool " + spec.name, e.ToString()))
+	}
+	(*core).tools.Push(ToolEntry{
+		spec: spec
+		handler: handler
+		compiled: compiled
+		schemaValue: schemaValue
+	})
+	.Ok(.())
+}
+
+fun RegisterResourceUnlocked(core: ^ServerCore, spec: ResourceDef, handler: ResourceHandler) -> Unit ! McpError {
+	if !IsValidResourceUri(spec.uri) {
+		return .Err(McpError.New(.InvalidParams, "resource uri must be 1..2048 printable non-space bytes"))
+	}
+	if !IsValidDisplayName(spec.name) {
+		return .Err(McpError.New(.InvalidParams, "resource name must be 1..256 non-control chars"))
+	}
+	if FindResourceIndex(core, spec.uri) >= 0 {
+		return .Err(McpError.New(.AlreadyExists, "duplicate resource uri: " + spec.uri))
+	}
+	if (*core).resources.Len() >= (*core).opts.limits.maxResources {
+		return .Err(McpError.New(.LimitExceeded, "maxResources exceeded"))
+	}
+	(*core).resources.Push(ResourceEntry{ spec: spec; handler: handler })
+	.Ok(.())
+}
+
+fun RegisterPromptUnlocked(core: ^ServerCore, spec: PromptDef, handler: PromptHandler) -> Unit ! McpError {
+	if !IsValidMcpName(spec.name) {
+		return .Err(McpError.New(.InvalidParams, "prompt name must be 1..128 chars of [A-Za-z0-9_.-]"))
+	}
+	if FindPromptIndex(core, spec.name) >= 0 {
+		return .Err(McpError.New(.AlreadyExists, "duplicate prompt name: " + spec.name))
+	}
+	if (*core).prompts.Len() >= (*core).opts.limits.maxPrompts {
+		return .Err(McpError.New(.LimitExceeded, "maxPrompts exceeded"))
+	}
+	var seen: Set[String] = Set[String].New()
+	for arg in spec.arguments {
+		if !IsValidMcpName(arg.name) {
+			return .Err(McpError.New(.InvalidParams, "prompt argument name must be 1..128 chars of [A-Za-z0-9_.-]"))
+		}
+		if seen.Has(arg.name) {
+			return .Err(McpError.New(.InvalidParams, "duplicate prompt argument: " + arg.name))
+		}
+		seen.Add(arg.name)
+	}
+	(*core).prompts.Push(PromptEntry{ spec: spec; handler: handler })
+	.Ok(.())
+}
+
+fun HandleMessageUnlocked(core: ^ServerCore, raw: String) -> ?String ! McpError {
+	let opts = (*core).opts
+	let doc = try ParseDocument(raw, opts.limits)
+	let responses: List[String] = []
+	for msg in doc.messages {
+		if !msg.valid {
+			responses.Push(EncodeErrorResponse(.None, McpError.New(.InvalidRequest, msg.reason), opts.exposeInternalErrors))
+			continue
+		}
+		if msg.isResponse {
+			responses.Push(EncodeErrorResponse(.None, McpError.New(.InvalidRequest, "server received a client response"), opts.exposeInternalErrors))
+			continue
+		}
+		if msg.hasId {
+			let id = match msg.id {
+				.Some(v) => v
+				.None => JsonRpcId.Null
+			}
+			match DispatchRequest(core, msg) {
+				.Ok(result) => {
+					responses.Push(EncodeResultResponse(id, result))
+				}
+				.Err(err) => {
+					responses.Push(EncodeErrorResponse(.Some(id), err, opts.exposeInternalErrors))
+				}
+			}
+		} else {
+			HandleNotification(core, msg.method, msg.params)
+		}
+	}
+	if doc.isBatch {
+		if responses.Len() == 0 { return .Ok(.None) }
+		return .Ok(.Some(EncodeBatchResponses(responses)))
+	}
+	if responses.Len() == 0 { return .Ok(.None) }
+	.Ok(.Some(responses[0]))
+}

@@ -1,0 +1,235 @@
+//! Sans-IO MCP client: request builders, pending-request correlation under
+//! `maxPendingRequests`, and response/server-message handling.
+
+import std.json
+import std.strings
+
+struct PendingRequest {
+	pub id: JsonRpcId
+	pub method: String
+}
+
+/// Result of feeding one raw JSON-RPC message (or batch) into `McpClient.HandleMessage`.
+pub struct ClientOutcome {
+	pub responses: List[RpcResponse] = []
+	pub serverRequests: List[RpcIncomingRequest] = []
+	pub notifications: List[RpcNotification] = []
+	pub invalidCount: I64 = 0
+	pub unmatched: I64 = 0
+}
+
+struct ClientState {
+	opts: ClientOptions
+	nextId: I64
+	pending: Map[String, PendingRequest]
+}
+
+/// Sans-IO MCP client tracking in-flight requests with a hard `maxPendingRequests` cap.
+pub struct McpClient {
+	state: ^ClientState
+	lock: McpLock
+}
+
+fun MakeClient(opts: ClientOptions) -> McpClient {
+	let st = box ClientState{ opts: opts; nextId: 1; pending: [:] }
+	McpClient{ state: st; lock: McpLock.New() }
+}
+
+def McpClient {
+	/// Creates a client with default identity and limits.
+	pub fun New() -> McpClient {
+		MakeClient(ClientOptions{})
+	}
+
+	/// Creates a client with custom options and validated limits.
+	pub fun NewWith(opts: ClientOptions) -> McpClient ! McpError {
+		try ValidateLimits(opts.limits)
+		if opts.name.Len() == 0 {
+			return .Err(McpError.New(.InvalidConfig, "client name must not be empty"))
+		}
+		if opts.version.Len() == 0 {
+			return .Err(McpError.New(.InvalidConfig, "client version must not be empty"))
+		}
+		if !IsSupportedProtocolVersion(opts.protocolVersion) {
+			return .Err(McpError.New(.InvalidConfig, "unsupported protocolVersion: " + opts.protocolVersion))
+		}
+		.Ok(MakeClient(opts))
+	}
+
+	/// Builds a JSON-RPC request and registers it as pending until a matching response arrives.
+	pub fun Request(self, method: String, params: ?json.JsonValue) -> String ! McpError {
+		if method.Len() == 0 {
+			return .Err(McpError.New(.InvalidParams, "method must not be empty"))
+		}
+		self.lock.Lock()
+		let st = self.state
+		if (*st).pending.Len() >= (*st).opts.limits.maxPendingRequests {
+			self.lock.Unlock()
+			return .Err(McpError.New(.LimitExceeded, "maxPendingRequests exceeded"))
+		}
+		if (*st).nextId < 1 {
+			(*st).nextId = 1
+		}
+		let id = JsonRpcId.Int((*st).nextId)
+		let msg = EncodeRequest(id, method, params)
+		if msg.Len() > (*st).opts.limits.maxMessageBytes {
+			self.lock.Unlock()
+			return .Err(McpError.New(.LimitExceeded, "request exceeds maxMessageBytes"))
+		}
+		(*st).nextId = (*st).nextId + 1
+		(*st).pending.Set(id.Key(), PendingRequest{ id: id; method: method })
+		self.lock.Unlock()
+		.Ok(msg)
+	}
+
+	/// Builds a JSON-RPC notification string (no id, not tracked as pending).
+	pub fun Notify(self, method: String, params: ?json.JsonValue) -> String ! McpError {
+		if method.Len() == 0 {
+			return .Err(McpError.New(.InvalidParams, "method must not be empty"))
+		}
+		let msg = EncodeNotification(method, params)
+		if msg.Len() > (*self.state).opts.limits.maxMessageBytes {
+			return .Err(McpError.New(.LimitExceeded, "notification exceeds maxMessageBytes"))
+		}
+		.Ok(msg)
+	}
+
+	/// Builds the `initialize` request using the configured protocol version and identity.
+	pub fun InitializeRequest(self) -> String ! McpError {
+		let opts = (*self.state).opts
+		let caps: Map[String, json.JsonValue] = [:]
+		let info: Map[String, json.JsonValue] = [:]
+		info.Set("name", json.JsonValue.Str(opts.name))
+		info.Set("version", json.JsonValue.Str(opts.version))
+		let params: Map[String, json.JsonValue] = [:]
+		params.Set("protocolVersion", json.JsonValue.Str(opts.protocolVersion))
+		params.Set("capabilities", json.JsonValue.Obj(caps))
+		params.Set("clientInfo", json.JsonValue.Obj(info))
+		self.Request("initialize", .Some(json.JsonValue.Obj(params)))
+	}
+
+	/// Builds the standard `notifications/initialized` notification.
+	pub fun InitializedNotification(self) -> String ! McpError {
+		self.Notify("notifications/initialized", .None)
+	}
+
+	/// Builds a `ping` request.
+	pub fun PingRequest(self) -> String ! McpError {
+		self.Request("ping", .None)
+	}
+
+	/// Builds a `tools/list` request.
+	pub fun ListToolsRequest(self) -> String ! McpError {
+		self.Request("tools/list", .None)
+	}
+
+	/// Builds a `tools/call` request for `name` with an arguments object.
+	pub fun CallToolRequest(self, name: String, arguments: json.JsonValue) -> String ! McpError {
+		if name.Len() == 0 {
+			return .Err(McpError.New(.InvalidParams, "tool name must not be empty"))
+		}
+		let params: Map[String, json.JsonValue] = [:]
+		params.Set("name", json.JsonValue.Str(name))
+		params.Set("arguments", arguments)
+		self.Request("tools/call", .Some(json.JsonValue.Obj(params)))
+	}
+
+	/// Builds a `resources/list` request.
+	pub fun ListResourcesRequest(self) -> String ! McpError {
+		self.Request("resources/list", .None)
+	}
+
+	/// Builds a `resources/read` request for `uri`.
+	pub fun ReadResourceRequest(self, uri: String) -> String ! McpError {
+		let params: Map[String, json.JsonValue] = [:]
+		params.Set("uri", json.JsonValue.Str(uri))
+		self.Request("resources/read", .Some(json.JsonValue.Obj(params)))
+	}
+
+	/// Builds a `prompts/list` request.
+	pub fun ListPromptsRequest(self) -> String ! McpError {
+		self.Request("prompts/list", .None)
+	}
+
+	/// Builds a `prompts/get` request with string arguments.
+	pub fun GetPromptRequest(self, name: String, arguments: Map[String, String]) -> String ! McpError {
+		if name.Len() == 0 {
+			return .Err(McpError.New(.InvalidParams, "prompt name must not be empty"))
+		}
+		let argsObj: Map[String, json.JsonValue] = [:]
+		for k, v in arguments {
+			argsObj.Set(k, json.JsonValue.Str(v))
+		}
+		let params: Map[String, json.JsonValue] = [:]
+		params.Set("name", json.JsonValue.Str(name))
+		params.Set("arguments", json.JsonValue.Obj(argsObj))
+		self.Request("prompts/get", .Some(json.JsonValue.Obj(params)))
+	}
+
+	/// Feeds a raw JSON-RPC response/batch from the server, removing matched pending requests.
+	pub fun HandleMessage(self, raw: String) -> ClientOutcome ! McpError {
+		let opts = (*self.state).opts
+		let doc = try ParseDocument(raw, opts.limits)
+		var outcome = ClientOutcome{}
+		self.lock.Lock()
+		let st = self.state
+		for msg in doc.messages {
+			if !msg.valid {
+				outcome.invalidCount += 1
+				continue
+			}
+			if msg.isResponse {
+				if !msg.hasId {
+					outcome.invalidCount += 1
+					continue
+				}
+				let id = match msg.id {
+					.Some(v) => v
+					.None => JsonRpcId.Null
+				}
+				let key = id.Key()
+				if (*st).pending.Has(key) {
+					_ = (*st).pending.Delete(key)
+					outcome.responses.Push(RpcResponse{ id: .Some(id); result: msg.result; error: msg.error })
+				} else {
+					outcome.unmatched += 1
+				}
+				continue
+			}
+			if msg.hasId {
+				let id = match msg.id {
+					.Some(v) => v
+					.None => JsonRpcId.Null
+				}
+				outcome.serverRequests.Push(RpcIncomingRequest{ id: id; method: msg.method; params: msg.params })
+			} else {
+				outcome.notifications.Push(RpcNotification{ method: msg.method; params: msg.params })
+			}
+		}
+		self.lock.Unlock()
+		.Ok(outcome)
+	}
+
+	/// Returns the number of currently pending requests.
+	pub fun PendingCount(self) -> I64 {
+		self.lock.Lock()
+		let n = (*self.state).pending.Len()
+		self.lock.Unlock()
+		n
+	}
+
+	/// Clears all pending requests (for example after a transport reconnect).
+	pub fun ClearPending(self) {
+		self.lock.Lock()
+		(*self.state).pending.Clear()
+		self.lock.Unlock()
+	}
+
+	/// Returns the next request id that will be allocated.
+	pub fun PeekNextId(self) -> I64 {
+		self.lock.Lock()
+		let n = (*self.state).nextId
+		self.lock.Unlock()
+		n
+	}
+}

@@ -1,0 +1,71 @@
+//! Minimal MCP stdio server example.
+//!
+//! Build/run from the package root:
+//!   lin run examples/stdio_server.lin
+//!
+//! The process speaks newline-delimited JSON-RPC 2.0 on stdin/stdout. Only protocol
+//! responses are written to stdout; fatal transport errors go to stderr.
+
+import mcp
+import std.json
+import std.os
+
+fun AddHandler(args: json.JsonValue) -> mcp.ToolResult ! mcp.McpError {
+	let m = match args {
+		.Obj(mm) => mm
+		_ => return .Err(mcp.McpError.New(.InvalidParams, "arguments must be an object"))
+	}
+	let a = match m.Get("a") {
+		.Some(.Int(n)) => n
+		_ => 0
+	}
+	let b = match m.Get("b") {
+		.Some(.Int(n)) => n
+		_ => 0
+	}
+	.Ok(mcp.ToolResult.Text((a + b).ToString()))
+}
+
+fun ReadmeHandler(uri: String) -> mcp.ResourceContent ! mcp.McpError {
+	_ = uri
+	.Ok(mcp.ResourceContent.Text("docs://readme", "text/plain", "Lin MCP stdio example resource."))
+}
+
+fun GreetHandler(args: Map[String, String]) -> mcp.PromptResult ! mcp.McpError {
+	let who = args.GetOr("who", "Lin")
+	.Ok(mcp.PromptResult.UserText("Greeting prompt", "Hello, " + who + "!"))
+}
+
+pub fun Main() -> I64 {
+	let server = mcp.McpServer.New(mcp.Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, mcp.McpLimits.Default())
+	let schema = "{\"type\":\"object\",\"required\":[\"a\",\"b\"],\"properties\":{\"a\":{\"type\":\"integer\"},\"b\":{\"type\":\"integer\"}},\"additionalProperties\":false}"
+	match server.RegisterTool(mcp.NewTool("add", "Add two integers", schema), AddHandler) {
+		.Ok(_) => {}
+		.Err(e) => {
+			os.WriteStderr("mcp example: register tool failed: " + e.ToString() + "\n")
+			return 1
+		}
+	}
+	match server.RegisterResource(mcp.NewResource("docs://readme", "README", "Example resource", "text/plain"), ReadmeHandler) {
+		.Ok(_) => {}
+		.Err(e) => {
+			os.WriteStderr("mcp example: register resource failed: " + e.ToString() + "\n")
+			return 1
+		}
+	}
+	let pargs: List[mcp.PromptArgument] = [mcp.NewPromptArgument("who", "Recipient name", false)]
+	match server.RegisterPrompt(mcp.NewPrompt("greet", "Greeting prompt", pargs), GreetHandler) {
+		.Ok(_) => {}
+		.Err(e) => {
+			os.WriteStderr("mcp example: register prompt failed: " + e.ToString() + "\n")
+			return 1
+		}
+	}
+	match mcp.ServeStdio(server) {
+		.Ok(_) => 0
+		.Err(e) => {
+			os.WriteStderr("mcp example: stdio loop failed: " + e.ToString() + "\n")
+			1
+		}
+	}
+}

@@ -1,0 +1,49 @@
+//! Concurrency-safe mutex gate: a `Channel[Bool]` semaphore on threaded targets and a
+//! single-threaded no-op fallback elsewhere (never a hand-written atomic spinlock).
+
+@When(BuildTarget.HAS_THREADS)
+pub struct McpLock {
+	ch: Channel[Bool]
+}
+
+@When(BuildTarget.HAS_THREADS)
+def McpLock {
+	pub fun New() -> McpLock {
+		let ch: Channel[Bool] = Channel[Bool].New(1)
+		_ = ch.TrySend(true)
+		McpLock{ ch: ch }
+	}
+
+	pub fun Lock(self) {
+		let ch = self.ch
+		_ = <-ch
+	}
+
+	pub fun Unlock(self) {
+		let ch = self.ch
+		match ch <- true {
+			.Ok(_) => .()
+			.Err(_) => .()
+		}
+	}
+}
+
+@When(!BuildTarget.HAS_THREADS)
+pub struct McpLock {
+	single: Bool
+}
+
+@When(!BuildTarget.HAS_THREADS)
+def McpLock {
+	pub fun New() -> McpLock {
+		McpLock{ single: true }
+	}
+
+	pub fun Lock(self) {
+		_ = self.single
+	}
+
+	pub fun Unlock(self) {
+		_ = self.single
+	}
+}
