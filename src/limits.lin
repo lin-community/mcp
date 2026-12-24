@@ -7,7 +7,7 @@ pub const PROTOCOL_VERSION_2025_06_18: String = "2025-06-18"
 /// Latest protocol revision implemented by this package.
 pub const LATEST_PROTOCOL_VERSION: String = "2025-06-18"
 /// Package version aligned with `lin.toml`.
-pub const VERSION: String = "0.1.0"
+pub const VERSION: String = "0.1.2"
 
 /// Validates that every budget is a positive integer.
 pub fun ValidateLimits(limits: McpLimits) -> Unit ! McpError {

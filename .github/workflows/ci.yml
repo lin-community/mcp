@@ -67,7 +67,7 @@ jobs:
             echo "forbidden FFI/host marker found in non-test source" >&2
             exit 1
           fi
-          if grep -RIn --include='*.lin' -E '\bunsafe\b|/Users/' src/*.lin | grep -v '_test\.lin' | grep -q .; then
+          if grep -RIn --include='*.lin' -E '\bunsafe\b|[/]Users[/]' src/*.lin | grep -v '_test\.lin' | grep -q .; then
             echo "forbidden unsafe or host path marker found in non-test source" >&2
             exit 1
           fi
