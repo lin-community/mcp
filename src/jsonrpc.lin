@@ -40,9 +40,8 @@ fun InvalidRpc(reason: String) -> RpcMessage {
 fun ParseRequestObject(m: Map[String, json.Value], method: String) -> RpcMessage {
 	var hasId = false
 	var id: ?JsonRpcId = .None
-	if m.Has("id") {
+	if let .Some(idv) = m.Get("id") {
 		hasId = true
-		let idv = m.GetOr("id", json.Value.Null)
 		match ParseIdValue(idv) {
 			.Some(pid) => {
 				id = .Some(pid)
@@ -53,14 +52,11 @@ fun ParseRequestObject(m: Map[String, json.Value], method: String) -> RpcMessage
 		}
 	}
 	var params: ?json.Value = .None
-	if m.Has("params") {
-		match m.Get("params") {
-			.Some(.Null) => {}
-			.Some(.Obj(_)) => {
-				params = .Some(m.GetOr("params", json.Value.Null))
-			}
-			.Some(.Arr(_)) => {
-				params = .Some(m.GetOr("params", json.Value.Null))
+	if let .Some(pv) = m.Get("params") {
+		match pv {
+			.Null => {}
+			.Obj(_) | .Arr(_) => {
+				params = .Some(pv)
 			}
 			_ => {
 				return InvalidRpc("params must be an object or array")
@@ -106,19 +102,27 @@ fun ParseErrorObject(m: Map[String, json.Value], id: JsonRpcId) -> RpcMessage {
 	}
 }
 
-fun ParseResponseObject(m: Map[String, json.Value], hasResult: Bool, hasError: Bool) -> RpcMessage {
+fun ParseResponseObject(m: Map[String, json.Value], resOpt: ?json.Value, errOpt: ?json.Value) -> RpcMessage {
+	let hasResult = match resOpt {
+		.Some(_) => true
+		.None => false
+	}
+	let hasError = match errOpt {
+		.Some(_) => true
+		.None => false
+	}
 	if hasResult && hasError {
 		return InvalidRpc("response cannot contain both result and error")
 	}
-	if !m.Has("id") {
-		return InvalidRpc("response must contain id")
+	let idv = match m.Get("id") {
+		.Some(v) => v
+		.None => return InvalidRpc("response must contain id")
 	}
-	let id = match ParseIdValue(m.GetOr("id", json.Value.Null)) {
+	let id = match ParseIdValue(idv) {
 		.Some(pid) => pid
 		.None => return InvalidRpc("response id must be a string, integer, or null")
 	}
-	if hasResult {
-		let result = m.GetOr("result", json.Value.Null)
+	if let .Some(result) = resOpt {
 		return RpcMessage{
 			valid: true
 			isResponse: true
@@ -127,7 +131,7 @@ fun ParseResponseObject(m: Map[String, json.Value], hasResult: Bool, hasError: B
 			result: .Some(result)
 		}
 	}
-	match m.Get("error") {
+	match errOpt {
 		.Some(.Obj(em)) => ParseErrorObject(em, id)
 		_ => InvalidRpc("error must be an object")
 	}
@@ -146,15 +150,27 @@ pub fun ParseJsonRpcMessageValue(v: json.Value) -> RpcMessage {
 	if !verOk {
 		return InvalidRpc(#"jsonrpc must be "2.0""#)
 	}
-	let hasMethod = m.Has("method")
-	let hasResult = m.Has("result")
-	let hasError = m.Has("error")
+	let methodOpt = m.Get("method")
+	let resOpt = m.Get("result")
+	let errOpt = m.Get("error")
+	let hasMethod = match methodOpt {
+		.Some(_) => true
+		.None => false
+	}
+	let hasResult = match resOpt {
+		.Some(_) => true
+		.None => false
+	}
+	let hasError = match errOpt {
+		.Some(_) => true
+		.None => false
+	}
 	if hasMethod && (hasResult || hasError) {
 		return InvalidRpc("message cannot contain both method and result/error")
 	}
-	if hasMethod {
-		let method = match m.Get("method") {
-			.Some(.Str(s)) => s
+	if let .Some(mv) = methodOpt {
+		let method = match mv {
+			.Str(s) => s
 			_ => return InvalidRpc("method must be a string")
 		}
 		if method.Len() == 0 {
@@ -163,7 +179,7 @@ pub fun ParseJsonRpcMessageValue(v: json.Value) -> RpcMessage {
 		return ParseRequestObject(m, method)
 	}
 	if hasResult || hasError {
-		return ParseResponseObject(m, hasResult, hasError)
+		return ParseResponseObject(m, resOpt, errOpt)
 	}
 	InvalidRpc("message must contain method or result/error")
 }
