@@ -33,23 +33,23 @@ fun StdioFrameText(frame: StdioFrame) -> String {
 @Test
 fun TestStdioFramerLineSplittingAndCRLF(t: ^testing.Test) {
 	var framer = t.AssertOk(StdioFramer.NewWith(64))
-	let chunkA = StdioBytes("{\"a\":1}\n{\"b\":")
+	let chunkA = StdioBytes(#"{"a":1}\#n{"b":"#)
 	let chunkB = StdioBytes("2}\r\n\n")
 	let outA = framer.Feed(chunkA.AsSlice())
 	t.Equal(outA.Len(), 1)
 	t.Equal(StdioFrameKind(outA[0]), "Message")
-	t.Equal(StdioFrameText(outA[0]), "{\"a\":1}")
+	t.Equal(StdioFrameText(outA[0]), #"{"a":1}"#)
 	let outB = framer.Feed(chunkB.AsSlice())
 	t.Equal(outB.Len(), 2)
-	t.Equal(StdioFrameText(outB[0]), "{\"b\":2}")
+	t.Equal(StdioFrameText(outB[0]), #"{"b":2}"#)
 	t.Equal(StdioFrameText(outB[1]), "")
 	// Unterminated tail is emitted only on Flush.
-	let tail = StdioBytes("{\"tail\":true}")
+	let tail = StdioBytes(#"{"tail":true}"#)
 	let outTail = framer.Feed(tail.AsSlice())
 	t.Equal(outTail.Len(), 0)
 	let flushed = framer.Flush()
 	t.Equal(flushed.Len(), 1)
-	t.Equal(StdioFrameText(flushed[0]), "{\"tail\":true}")
+	t.Equal(StdioFrameText(flushed[0]), #"{"tail":true}"#)
 	let flushedAgain = framer.Flush()
 	t.Equal(flushedAgain.Len(), 0)
 }
@@ -80,7 +80,7 @@ fun TestStdioFramerLimitAndUtf8Adversarial(t: ^testing.Test) {
 	t.Equal(StdioFrameKind(out3[0]), "Message")
 	t.Equal(StdioFrameText(out3[0]), "abcdefghij")
 	// A huge unterminated line becomes one LimitExceeded frame, then framing recovers.
-	var big: List[U8] = []
+	let big: List[U8] = []
 	var i = 0
 	for i < 4096 {
 		big.Push(b'x')
@@ -113,10 +113,10 @@ fun TestStdioFramerLimitAndUtf8Adversarial(t: ^testing.Test) {
 @Test
 fun TestStdioEncodeMessageStrictness(t: ^testing.Test) {
 	let limits = McpLimits{ maxMessageBytes: 32 }
-	let ok = EncodeStdioMessage("{\"jsonrpc\":\"2.0\"}", limits)
+	let ok = EncodeStdioMessage(#"{"jsonrpc":"2.0"}"#, limits)
 	match ok {
 		.Ok(line) => {
-			t.Equal(line, "{\"jsonrpc\":\"2.0\"}\n")
+			t.Equal(line, #"{"jsonrpc":"2.0"}\#n"#)
 		}
 		.Err(e) => t.Fail("valid line rejected: " + e.ToString())
 	}
@@ -141,7 +141,7 @@ fun TestStdioCRLFInputAndNoStdoutPollution(t: ^testing.Test) {
 	let server = McpServer.New(Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, McpLimits.Default())
 	let limits = server.Limits()
 	var framer = t.AssertOk(StdioFramer.NewWith(limits.maxMessageBytes))
-	let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"crlf\",\"version\":\"1\"}}}"
+	let init = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"crlf","version":"1"}}}"#
 	// Split CRLF across chunks to emulate Windows pipe reads.
 	let partA = StdioBytes(init)
 	let cr = StdioBytes("\r")
@@ -200,14 +200,20 @@ fun TestStdioCRLFInputAndNoStdoutPollution(t: ^testing.Test) {
 	for i < errLines.Len() {
 		let line = errLines[i]
 		t.Assert(StartsWithJson(line), "error output must be JSON-RPC only")
-		t.Assert(!line.Contains("\r") && !line.Contains("DEBUG") && !line.Contains("log"), "no log/debug pollution on stdout")
+		t.Assert(
+			!line.Contains("\r") && !line.Contains("DEBUG") && !line.Contains("log"),
+			"no log/debug pollution on stdout",
+		)
 		let parsed = t.AssertOk(json.Parse(line.Trim()))
 		match parsed {
 			.Obj(m) => {
 				match m.Get("error") {
 					.Some(.Obj(em)) => {
 						match em.Get("code") {
-							.Some(.Int(c)) => t.Assert(c == -32600 || c == -32700, "error frame code must be JSON-RPC standard")
+							.Some(.Int(c)) => t.Assert(
+								c == -32600 || c == -32700,
+								"error frame code must be JSON-RPC standard",
+							)
 							_ => t.Fail("error code missing")
 						}
 					}

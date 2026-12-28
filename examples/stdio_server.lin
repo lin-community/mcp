@@ -37,8 +37,11 @@ fun GreetHandler(args: Map[String, String]) -> mcp.PromptResult ! mcp.McpError {
 }
 
 pub fun Main() -> I64 {
-	let server = mcp.McpServer.New(mcp.Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, mcp.McpLimits.Default())
-	let schema = "{\"type\":\"object\",\"required\":[\"a\",\"b\"],\"properties\":{\"a\":{\"type\":\"integer\"},\"b\":{\"type\":\"integer\"}},\"additionalProperties\":false}"
+	let server = mcp.McpServer.New(
+		mcp.Implementation{ name: "lin-mcp-server"; version: "0.1.0" },
+		mcp.McpLimits.Default(),
+	)
+	let schema = #"{"type":"object","required":["a","b"],"properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"additionalProperties":false}"#
 	match server.RegisterTool(mcp.NewTool("add", "Add two integers", schema), AddHandler) {
 		.Ok(_) => {}
 		.Err(e) => {

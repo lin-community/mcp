@@ -9,6 +9,7 @@ rev = "b186fbbef0715c0de9ad0d46e7c663685850e927"
 pkg = "lin-community/json-schema"
 version = "0.1.0"
 registry = "https://linlang-dev.github.io/packages"
+deps = ["regex"]
 
 [[package]]
 name = "regex"

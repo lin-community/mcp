@@ -4,9 +4,9 @@ import std.json
 import std.strings
 import std.testing
 
-const STRESS_INIT: String = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"stress\",\"version\":\"1\"}}}"
-const STRESS_NOTIF: String = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
-const STRESS_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"v\"],\"properties\":{\"v\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1000000}},\"additionalProperties\":false}"
+const STRESS_INIT: String = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"stress","version":"1"}}}"#
+const STRESS_NOTIF: String = #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+const STRESS_SCHEMA: String = #"{"type":"object","required":["v"],"properties":{"v":{"type":"integer","minimum":0,"maximum":1000000}},"additionalProperties":false}"#
 
 fun StressResultText(t: ^testing.Test, reply: ?String) -> String {
 	let raw = match reply {
@@ -105,7 +105,9 @@ fun TestStress1000ToolCallsWithSchemaValidation(t: ^testing.Test) {
 	var i: I64 = 0
 	for i < 1000 {
 		let v = i % 1000
-		let raw = "{\"jsonrpc\":\"2.0\",\"id\":" + (i + 2).ToString() + ",\"method\":\"tools/call\",\"params\":{\"name\":\"twice\",\"arguments\":{\"v\":" + v.ToString() + "}}}"
+		let raw = #"{"jsonrpc":"2.0","id":"# + (i + 2).ToString() +
+			#","method":"tools/call","params":{"name":"twice","arguments":{"v":"# + v.ToString() +
+			"}}}"
 		let reply = server.HandleMessage(raw)
 		let text = StressResultText(t, reply)
 		t.Equal(text, (v * 2).ToString(), "tool call result mismatch at iteration " + i.ToString())
@@ -116,10 +118,14 @@ fun TestStress1000ToolCallsWithSchemaValidation(t: ^testing.Test) {
 	// Invalid arguments are blocked by schema validation even under the same loop scale.
 	i = 0
 	for i < 100 {
-		let raw = "{\"jsonrpc\":\"2.0\",\"id\":" + (i + 2000).ToString() + ",\"method\":\"tools/call\",\"params\":{\"name\":\"twice\",\"arguments\":{\"v\":-1}}}"
+		let raw = #"{"jsonrpc":"2.0","id":"# + (i + 2000).ToString() +
+			#","method":"tools/call","params":{"name":"twice","arguments":{"v":-1}}}"#
 		let reply = server.HandleMessage(raw)
 		match reply {
-			.Some(s) => t.Assert(s.Contains("-32602"), "negative v must be rejected with -32602 at iteration " + i.ToString())
+			.Some(s) => t.Assert(
+				s.Contains("-32602"),
+				"negative v must be rejected with -32602 at iteration " + i.ToString(),
+			)
 			.None => t.Fail("invalid call must receive an error response")
 		}
 		i += 1
@@ -133,7 +139,9 @@ fun StressConcurrentWorker(server: McpServer, worker: I64, iterations: I64) -> B
 	for i < iterations {
 		let v = (worker * 1000 + i) % 1000000
 		let id = worker * 100000 + i + 10
-		let raw = "{\"jsonrpc\":\"2.0\",\"id\":" + id.ToString() + ",\"method\":\"tools/call\",\"params\":{\"name\":\"double\",\"arguments\":{\"v\":" + v.ToString() + "}}}"
+		let raw = #"{"jsonrpc":"2.0","id":"# + id.ToString() +
+			#","method":"tools/call","params":{"name":"double","arguments":{"v":"# + v.ToString() +
+			"}}}"
 		let reply = server.HandleMessage(raw)
 		match reply {
 			.Some(s) => {
@@ -216,7 +224,7 @@ fun TestStress4CoroutineConcurrentHandleMessageRace(t: ^testing.Test) {
 	t.AssertOk(server.RegisterTool(NewTool("double", "Double an integer", STRESS_SCHEMA), handler))
 	StressInitServer(t, server)
 
-	var tasks: List[Task[Bool]] = []
+	let tasks: List[Task[Bool]] = []
 	var c: I64 = 0
 	for c < 4 {
 		let worker = c

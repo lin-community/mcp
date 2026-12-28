@@ -5,9 +5,9 @@ import std.json
 import std.strings
 import std.testing
 
-const HTTP_ADV_INIT: String = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"http-test\",\"version\":\"1\"}}}"
-const HTTP_ADV_NOTIF: String = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
-const HTTP_ADV_PING: String = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}"
+const HTTP_ADV_INIT: String = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"http-test","version":"1"}}}"#
+const HTTP_ADV_NOTIF: String = #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+const HTTP_ADV_PING: String = #"{"jsonrpc":"2.0","id":7,"method":"ping"}"#
 
 fun HttpAdvPost(origin: String, accept: String, contentType: String, body: String) -> HttpRequest {
 	let h: Map[String, String] = [:]
@@ -93,7 +93,11 @@ fun TestHttpOriginValidation(t: ^testing.Test) {
 	t.Assert(IsLoopbackOrigin("https://[::1]:5000"), "[::1] must be loopback")
 	t.Assert(!IsLoopbackOrigin("http://evil.example"), "external host is not loopback")
 
-	let cases: List[String] = ["http://evil.example", "https://attacker.example:8443", "null", "ftp://localhost", "http://localhost.evil.example", "http://127.0.0.1.evil.example", "not-an-origin", "http://localhost/path"]
+	let cases: List[String] = [
+		"http://evil.example", "https://attacker.example:8443", "null", "ftp://localhost",
+		"http://localhost.evil.example", "http://127.0.0.1.evil.example", "not-an-origin",
+		"http://localhost/path",
+	]
 	var i = 0
 	for i < cases.Len() {
 		let resp = adapter.Handle(server, HttpAdvPost(cases[i], "application/json", "application/json", HTTP_ADV_PING))
@@ -101,19 +105,30 @@ fun TestHttpOriginValidation(t: ^testing.Test) {
 		i += 1
 	}
 	// Loopback default origins and missing Origin are accepted.
-	let okOrigins: List[String] = ["", "http://localhost:3000", "http://127.0.0.1:8080", "https://[::1]:5000"]
+	let okOrigins: List[String] = [
+		"", "http://localhost:3000", "http://127.0.0.1:8080", "https://[::1]:5000",
+	]
 	i = 0
 	for i < okOrigins.Len() {
-		let resp = adapter.Handle(server, HttpAdvPost(okOrigins[i], "application/json", "application/json", HTTP_ADV_PING))
+		let resp = adapter.Handle(
+			server,
+			HttpAdvPost(okOrigins[i], "application/json", "application/json", HTTP_ADV_PING),
+		)
 		t.Equal(resp.status, 200, "allowed origin must pass: " + okOrigins[i])
 		i += 1
 	}
 	// Explicit whitelist allows a non-loopback origin.
 	let allow: List[String] = ["https://app.example.com"]
 	let custom = HttpAdapter.NewWith(HttpAdapterOptions{ allowedOrigins: allow })
-	let respAllowed = custom.Handle(server, HttpAdvPost("https://app.example.com", "application/json", "application/json", HTTP_ADV_PING))
+	let respAllowed = custom.Handle(
+		server,
+		HttpAdvPost("https://app.example.com", "application/json", "application/json", HTTP_ADV_PING),
+	)
 	t.Equal(respAllowed.status, 200)
-	let respStillBad = custom.Handle(server, HttpAdvPost("https://evil.example", "application/json", "application/json", HTTP_ADV_PING))
+	let respStillBad = custom.Handle(
+		server,
+		HttpAdvPost("https://evil.example", "application/json", "application/json", HTTP_ADV_PING),
+	)
 	t.Equal(respStillBad.status, 403)
 	let allowedCheck = IsOriginAllowed("https://app.example.com", optsDefault)
 	t.Assert(!allowedCheck, "default adapter must not allow external origin")
@@ -124,7 +139,12 @@ fun TestHttpStreamableJsonAndSse(t: ^testing.Test) {
 	let server = HttpAdvReadyServer(t)
 	let adapter = HttpAdapter.New()
 	// Regular JSON response
-	let resp = adapter.Handle(server, HttpAdvPost("http://localhost:3000", "application/json, text/event-stream", "application/json; charset=utf-8", HTTP_ADV_PING))
+	let resp = adapter.Handle(server, HttpAdvPost(
+		"http://localhost:3000",
+		"application/json, text/event-stream",
+		"application/json; charset=utf-8",
+		HTTP_ADV_PING,
+	))
 	t.Equal(resp.status, 200)
 	t.Equal(resp.headers.GetOr("Content-Type", ""), "application/json; charset=utf-8")
 	let code = HttpAdvErrorCode(t, resp.body)
@@ -142,33 +162,45 @@ fun TestHttpStreamableJsonAndSse(t: ^testing.Test) {
 	}
 
 	// SSE response when client asks for text/event-stream only.
-	let sse = adapter.Handle(server, HttpAdvPost("http://localhost:3000", "text/event-stream", "application/json", HTTP_ADV_PING))
+	let sse = adapter.Handle(
+		server,
+		HttpAdvPost("http://localhost:3000", "text/event-stream", "application/json", HTTP_ADV_PING),
+	)
 	t.Equal(sse.status, 200)
 	t.Equal(sse.headers.GetOr("Content-Type", ""), "text/event-stream; charset=utf-8")
 	t.Equal(sse.headers.GetOr("Cache-Control", ""), "no-cache")
 	t.Assert(sse.body.StartsWith("event: message\ndata: "), "SSE body must start with event frame")
 	t.Assert(sse.body.EndsWith("\n\n"), "SSE body must terminate event frame")
-	t.Assert(sse.body.Contains("\"id\":7"), "SSE data must contain ping response")
+	t.Assert(sse.body.Contains(#""id":7"#), "SSE data must contain ping response")
 
 	// Batch response over SSE produces one event per response object.
-	let batchBody = "[{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"ping\"}]"
-	let sseBatch = adapter.Handle(server, HttpAdvPost("http://localhost:3000", "text/event-stream", "application/json", batchBody))
+	let batchBody = #"[{"jsonrpc":"2.0","id":7,"method":"ping"},{"jsonrpc":"2.0","id":8,"method":"ping"}]"#
+	let sseBatch = adapter.Handle(
+		server,
+		HttpAdvPost("http://localhost:3000", "text/event-stream", "application/json", batchBody),
+	)
 	t.Equal(sseBatch.status, 200)
 	t.Assert(sseBatch.body.Contains("event: message\ndata: "), "batch SSE must contain event frames")
-	t.Assert(sseBatch.body.Contains("\"id\":7") && sseBatch.body.Contains("\"id\":8"), "batch SSE must contain both ids")
+	t.Assert(
+		sseBatch.body.Contains(#""id":7"#) && sseBatch.body.Contains(#""id":8"#),
+		"batch SSE must contain both ids",
+	)
 
 	// Notification-only POST returns 202 with empty body.
-	let notif = adapter.Handle(server, HttpAdvPost("http://localhost:3000", "application/json", "application/json", HTTP_ADV_NOTIF))
+	let notif = adapter.Handle(
+		server,
+		HttpAdvPost("http://localhost:3000", "application/json", "application/json", HTTP_ADV_NOTIF),
+	)
 	t.Equal(notif.status, 202)
 	t.Equal(notif.body.Len(), 0)
 	// FormatSseMessage rejects CR/LF injection.
-	match FormatSseMessage("{\"a\":1}\ndata: evil") {
+	match FormatSseMessage(#"{"a":1}\#ndata: evil"#) {
 		.Ok(_) => t.Fail("CR/LF in SSE data must be rejected")
 		.Err(e) => t.Equal(e.kind.ToString(), "InvalidParams")
 	}
-	let goodSse = FormatSseMessage("{\"ok\":true}")
+	let goodSse = FormatSseMessage(#"{"ok":true}"#)
 	match goodSse {
-		.Ok(s) => t.Equal(s, "event: message\ndata: {\"ok\":true}\n\n")
+		.Ok(s) => t.Equal(s, #"event: message\#ndata: {"ok":true}\#n\#n"#)
 		.Err(e) => t.Fail("valid SSE message rejected: " + e.ToString())
 	}
 }
@@ -211,7 +243,7 @@ fun TestHttpMethodsPathsContentTypeAndOversize(t: ^testing.Test) {
 		.None => {}
 		.Some(_) => t.Fail("tiny init notif must not reply")
 	}
-	var big = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\",\"params\":{\"pad\":\""
+	var big = #"{"jsonrpc":"2.0","id":7,"method":"ping","params":{"pad":""#
 	var i = 0
 	for i < 100 {
 		big = big + "x"
@@ -233,7 +265,7 @@ fun TestHttpMethodsPathsContentTypeAndOversize(t: ^testing.Test) {
 	let stdResp = adapter.HandleStd(server, stdReq)
 	t.Equal(stdResp.status, 200)
 	t.Equal(stdResp.statusText, "OK")
-	t.Assert(stdResp.body.Contains("\"id\":7"), "HandleStd must preserve response body")
+	t.Assert(stdResp.body.Contains(#""id":7"#), "HandleStd must preserve response body")
 	let stdBad = adapter.HandleStd(server, http.Request{
 		method: "POST"
 		path: "/mcp"

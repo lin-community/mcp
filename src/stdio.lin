@@ -28,16 +28,22 @@ fun MakeFramer(maxMessageBytes: I64) -> StdioFramer {
 }
 
 fun TakeFramerLine(maxBytes: I64, buf: List[U8], overflow: Bool) -> StdioFrame {
-	if overflow { return StdioFrame.LimitExceeded }
+	if overflow {
+		return StdioFrame.LimitExceeded
+	}
 	var len = buf.Len()
 	if len > 0 && buf[len - 1] == b'\r' {
 		len -= 1
 	}
-	if len > maxBytes { return StdioFrame.LimitExceeded }
+	if len > maxBytes {
+		return StdioFrame.LimitExceeded
+	}
 	let bytes = buf.AsSlice()
 	let slice = bytes[0..len]
 	let line = String.FromBytes(slice)
-	if !line.IsValidUtf8() { return StdioFrame.InvalidUtf8 }
+	if !line.IsValidUtf8() {
+		return StdioFrame.InvalidUtf8
+	}
 	StdioFrame.Message(line)
 }
 
@@ -116,7 +122,7 @@ fun WriteStdioLine(line: String) {
 }
 
 fun FallbackErrorLine() -> String {
-	"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}\n"
+	#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}\#n"#
 }
 
 fun FrameErrorLine(err: McpError, limits: McpLimits) -> String {
@@ -172,7 +178,7 @@ pub fun ServeStdio(server: McpServer) -> Unit ! McpError {
 		.Err(e) => return .Err(e)
 	}
 	var stdin = os.Stdin.New()
-	var chunk: List[U8] = []
+	let chunk: List[U8] = []
 	for true {
 		chunk.Clear()
 		match stdin.Read(chunk, 4096) {
@@ -186,7 +192,9 @@ pub fun ServeStdio(server: McpServer) -> Unit ! McpError {
 				ProcessFrames(server, frames, limits)
 			}
 			.Err(e) => {
-				if e.kind == .Interrupted { continue }
+				if e.kind == .Interrupted {
+					continue
+				}
 				return .Err(McpError.WithDetail(.Io, "stdin read failed", e.ToString()))
 			}
 		}

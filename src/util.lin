@@ -14,7 +14,9 @@ pub fun AsciiLowerStr(s: String) -> String {
 		}
 		i += 1
 	}
-	if !hasUpper { return s }
+	if !hasUpper {
+		return s
+	}
 	let sb = StringBuilder.WithCapacity(s.Len())
 	i = 0
 	for i < s.Len() {
@@ -31,14 +33,26 @@ pub fun AsciiLowerStr(s: String) -> String {
 
 /// ASCII case-insensitive string equality.
 pub fun AsciiEqCIStr(a: String, b: String) -> Bool {
-	if a.Len() != b.Len() { return false }
+	if a.Len() != b.Len() {
+		return false
+	}
 	var i: I64 = 0
 	for i < a.Len() {
 		let ca = a.ByteAt(i)
 		let cb = b.ByteAt(i)
-		let la = if ca >= b'A' && ca <= b'Z' { ca + 32u8 } else { ca }
-		let lb = if cb >= b'A' && cb <= b'Z' { cb + 32u8 } else { cb }
-		if la != lb { return false }
+		let la = if ca >= b'A' && ca <= b'Z' {
+			ca + 32u8
+		} else {
+			ca
+		}
+		let lb = if cb >= b'A' && cb <= b'Z' {
+			cb + 32u8
+		} else {
+			cb
+		}
+		if la != lb {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -46,14 +60,26 @@ pub fun AsciiEqCIStr(a: String, b: String) -> Bool {
 
 /// ASCII case-insensitive prefix check.
 pub fun AsciiStartsWithCI(s: String, prefix: String) -> Bool {
-	if prefix.Len() > s.Len() { return false }
+	if prefix.Len() > s.Len() {
+		return false
+	}
 	var i: I64 = 0
 	for i < prefix.Len() {
 		let ca = s.ByteAt(i)
 		let cb = prefix.ByteAt(i)
-		let la = if ca >= b'A' && ca <= b'Z' { ca + 32u8 } else { ca }
-		let lb = if cb >= b'A' && cb <= b'Z' { cb + 32u8 } else { cb }
-		if la != lb { return false }
+		let la = if ca >= b'A' && ca <= b'Z' {
+			ca + 32u8
+		} else {
+			ca
+		}
+		let lb = if cb >= b'A' && cb <= b'Z' {
+			cb + 32u8
+		} else {
+			cb
+		}
+		if la != lb {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -62,8 +88,12 @@ pub fun AsciiStartsWithCI(s: String, prefix: String) -> Bool {
 /// ASCII case-insensitive substring check (no allocation).
 pub fun AsciiContainsCI(s: String, needle: String) -> Bool {
 	let n = needle.Len()
-	if n == 0 { return true }
-	if n > s.Len() { return false }
+	if n == 0 {
+		return true
+	}
+	if n > s.Len() {
+		return false
+	}
 	var start: I64 = 0
 	for start + n <= s.Len() {
 		var j: I64 = 0
@@ -71,15 +101,25 @@ pub fun AsciiContainsCI(s: String, needle: String) -> Bool {
 		for j < n {
 			let ca = s.ByteAt(start + j)
 			let cb = needle.ByteAt(j)
-			let la = if ca >= b'A' && ca <= b'Z' { ca + 32u8 } else { ca }
-			let lb = if cb >= b'A' && cb <= b'Z' { cb + 32u8 } else { cb }
+			let la = if ca >= b'A' && ca <= b'Z' {
+				ca + 32u8
+			} else {
+				ca
+			}
+			let lb = if cb >= b'A' && cb <= b'Z' {
+				cb + 32u8
+			} else {
+				cb
+			}
 			if la != lb {
 				matched = false
 				break
 			}
 			j += 1
 		}
-		if matched { return true }
+		if matched {
+			return true
+		}
 		start += 1
 	}
 	false
@@ -90,7 +130,9 @@ pub fun HasCRLF(s: String) -> Bool {
 	var i: I64 = 0
 	for i < s.Len() {
 		let b = s.ByteAt(i)
-		if b == b'\r' || b == b'\n' { return true }
+		if b == b'\r' || b == b'\n' {
+			return true
+		}
 		i += 1
 	}
 	false
@@ -99,7 +141,9 @@ pub fun HasCRLF(s: String) -> Bool {
 /// Case-insensitive header lookup on a plain header map.
 pub fun McpHeaderGetCI(headers: Map[String, String], name: String) -> ?String {
 	for k, v in headers {
-		if AsciiEqCIStr(k, name) { return .Some(v) }
+		if AsciiEqCIStr(k, name) {
+			return .Some(v)
+		}
 	}
 	.None
 }
@@ -107,7 +151,9 @@ pub fun McpHeaderGetCI(headers: Map[String, String], name: String) -> ?String {
 /// Returns the first `count` bytes of `s` as a new String (empty when out of range).
 pub fun PrefixBytesStr(s: String, count: I64) -> String {
 	let n = s.Len()
-	if count <= 0 { return "" }
+	if count <= 0 {
+		return ""
+	}
 	let end = if count > n { n } else { count }
 	let bytes = s.Bytes()
 	let part = bytes[0..end]
@@ -117,7 +163,9 @@ pub fun PrefixBytesStr(s: String, count: I64) -> String {
 /// Returns the substring of `s` starting at byte `start` (empty when out of range).
 pub fun SuffixBytesStr(s: String, start: I64) -> String {
 	let n = s.Len()
-	if start >= n { return "" }
+	if start >= n {
+		return ""
+	}
 	let from = if start < 0 { 0 } else { start }
 	let bytes = s.Bytes()
 	let part = bytes[from..n]
@@ -127,12 +175,17 @@ pub fun SuffixBytesStr(s: String, start: I64) -> String {
 /// Validates an MCP tool/resource/prompt name: 1..128 chars of `[A-Za-z0-9_.-]`.
 pub fun IsValidMcpName(name: String) -> Bool {
 	let n = name.Len()
-	if n < 1 || n > 128 { return false }
+	if n < 1 || n > 128 {
+		return false
+	}
 	var i: I64 = 0
 	for i < n {
 		let b = name.ByteAt(i)
-		let ok = b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b >= b'0' && b <= b'9' || b == b'_' || b == b'-' || b == b'.'
-		if !ok { return false }
+		let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') ||
+			b == b'_' || b == b'-' || b == b'.'
+		if !ok {
+			return false
+		}
 		i += 1
 	}
 	true

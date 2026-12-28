@@ -56,7 +56,9 @@ fun FindToolIndex(core: ^ServerCore, name: String) -> I64 {
 	let tools = (*core).tools
 	var i: I64 = 0
 	for i < tools.Len() {
-		if tools[i].spec.name == name { return i }
+		if tools[i].spec.name == name {
+			return i
+		}
 		i += 1
 	}
 	-1
@@ -66,7 +68,9 @@ fun FindResourceIndex(core: ^ServerCore, uri: String) -> I64 {
 	let resources = (*core).resources
 	var i: I64 = 0
 	for i < resources.Len() {
-		if resources[i].spec.uri == uri { return i }
+		if resources[i].spec.uri == uri {
+			return i
+		}
 		i += 1
 	}
 	-1
@@ -76,7 +80,9 @@ fun FindPromptIndex(core: ^ServerCore, name: String) -> I64 {
 	let prompts = (*core).prompts
 	var i: I64 = 0
 	for i < prompts.Len() {
-		if prompts[i].spec.name == name { return i }
+		if prompts[i].spec.name == name {
+			return i
+		}
 		i += 1
 	}
 	-1
@@ -84,11 +90,15 @@ fun FindPromptIndex(core: ^ServerCore, name: String) -> I64 {
 
 fun IsValidResourceUri(uri: String) -> Bool {
 	let n = uri.Len()
-	if n < 1 || n > 2048 { return false }
+	if n < 1 || n > 2048 {
+		return false
+	}
 	var i: I64 = 0
 	for i < n {
 		let b = uri.ByteAt(i)
-		if b <= 0x20u8 || b == 0x7Fu8 { return false }
+		if b <= 0x20u8 || b == 0x7Fu8 {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -96,11 +106,17 @@ fun IsValidResourceUri(uri: String) -> Bool {
 
 fun IsValidDisplayName(name: String) -> Bool {
 	let n = name.Len()
-	if n < 1 || n > 256 { return false }
-	if HasCRLF(name) { return false }
+	if n < 1 || n > 256 {
+		return false
+	}
+	if HasCRLF(name) {
+		return false
+	}
 	var i: I64 = 0
 	for i < n {
-		if name.ByteAt(i) == 0u8 { return false }
+		if name.ByteAt(i) == 0u8 {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -267,7 +283,7 @@ fun RegisterPromptUnlocked(core: ^ServerCore, spec: PromptDef, handler: PromptHa
 	if (*core).prompts.Len() >= (*core).opts.limits.maxPrompts {
 		return .Err(McpError.New(.LimitExceeded, "maxPrompts exceeded"))
 	}
-	var seen: Set[String] = Set[String].New()
+	let seen: Set[String] = Set[String].New()
 	for arg in spec.arguments {
 		if !IsValidMcpName(arg.name) {
 			return .Err(McpError.New(.InvalidParams, "prompt argument name must be 1..128 chars of [A-Za-z0-9_.-]"))
@@ -291,7 +307,11 @@ fun HandleMessageUnlocked(core: ^ServerCore, raw: String) -> ?String ! McpError 
 			continue
 		}
 		if msg.isResponse {
-			responses.Push(EncodeErrorResponse(.None, McpError.New(.InvalidRequest, "server received a client response"), opts.exposeInternalErrors))
+			responses.Push(EncodeErrorResponse(
+				.None,
+				McpError.New(.InvalidRequest, "server received a client response"),
+				opts.exposeInternalErrors,
+			))
 			continue
 		}
 		if msg.hasId {
@@ -312,9 +332,13 @@ fun HandleMessageUnlocked(core: ^ServerCore, raw: String) -> ?String ! McpError 
 		}
 	}
 	if doc.isBatch {
-		if responses.Len() == 0 { return .Ok(.None) }
+		if responses.Len() == 0 {
+			return .Ok(.None)
+		}
 		return .Ok(.Some(EncodeBatchResponses(responses)))
 	}
-	if responses.Len() == 0 { return .Ok(.None) }
+	if responses.Len() == 0 {
+		return .Ok(.None)
+	}
 	.Ok(.Some(responses[0]))
 }

@@ -57,7 +57,7 @@ def McpClient {
 	}
 
 	/// Builds a JSON-RPC request and registers it as pending until a matching response arrives.
-	pub fun Request(self, method: String, params: ?json.JsonValue) -> String ! McpError {
+	pub fun Request(self, method: String, params: ?json.Value) -> String ! McpError {
 		if method.Len() == 0 {
 			return .Err(McpError.New(.InvalidParams, "method must not be empty"))
 		}
@@ -83,7 +83,7 @@ def McpClient {
 	}
 
 	/// Builds a JSON-RPC notification string (no id, not tracked as pending).
-	pub fun Notify(self, method: String, params: ?json.JsonValue) -> String ! McpError {
+	pub fun Notify(self, method: String, params: ?json.Value) -> String ! McpError {
 		if method.Len() == 0 {
 			return .Err(McpError.New(.InvalidParams, "method must not be empty"))
 		}
@@ -97,15 +97,15 @@ def McpClient {
 	/// Builds the `initialize` request using the configured protocol version and identity.
 	pub fun InitializeRequest(self) -> String ! McpError {
 		let opts = (*self.state).opts
-		let caps: Map[String, json.JsonValue] = [:]
-		let info: Map[String, json.JsonValue] = [:]
-		info.Set("name", json.JsonValue.Str(opts.name))
-		info.Set("version", json.JsonValue.Str(opts.version))
-		let params: Map[String, json.JsonValue] = [:]
-		params.Set("protocolVersion", json.JsonValue.Str(opts.protocolVersion))
-		params.Set("capabilities", json.JsonValue.Obj(caps))
-		params.Set("clientInfo", json.JsonValue.Obj(info))
-		self.Request("initialize", .Some(json.JsonValue.Obj(params)))
+		let caps: Map[String, json.Value] = [:]
+		let info: Map[String, json.Value] = [:]
+		info.Set("name", json.Value.Str(opts.name))
+		info.Set("version", json.Value.Str(opts.version))
+		let params: Map[String, json.Value] = [:]
+		params.Set("protocolVersion", json.Value.Str(opts.protocolVersion))
+		params.Set("capabilities", json.Value.Obj(caps))
+		params.Set("clientInfo", json.Value.Obj(info))
+		self.Request("initialize", .Some(json.Value.Obj(params)))
 	}
 
 	/// Builds the standard `notifications/initialized` notification.
@@ -124,14 +124,14 @@ def McpClient {
 	}
 
 	/// Builds a `tools/call` request for `name` with an arguments object.
-	pub fun CallToolRequest(self, name: String, arguments: json.JsonValue) -> String ! McpError {
+	pub fun CallToolRequest(self, name: String, arguments: json.Value) -> String ! McpError {
 		if name.Len() == 0 {
 			return .Err(McpError.New(.InvalidParams, "tool name must not be empty"))
 		}
-		let params: Map[String, json.JsonValue] = [:]
-		params.Set("name", json.JsonValue.Str(name))
+		let params: Map[String, json.Value] = [:]
+		params.Set("name", json.Value.Str(name))
 		params.Set("arguments", arguments)
-		self.Request("tools/call", .Some(json.JsonValue.Obj(params)))
+		self.Request("tools/call", .Some(json.Value.Obj(params)))
 	}
 
 	/// Builds a `resources/list` request.
@@ -141,9 +141,9 @@ def McpClient {
 
 	/// Builds a `resources/read` request for `uri`.
 	pub fun ReadResourceRequest(self, uri: String) -> String ! McpError {
-		let params: Map[String, json.JsonValue] = [:]
-		params.Set("uri", json.JsonValue.Str(uri))
-		self.Request("resources/read", .Some(json.JsonValue.Obj(params)))
+		let params: Map[String, json.Value] = [:]
+		params.Set("uri", json.Value.Str(uri))
+		self.Request("resources/read", .Some(json.Value.Obj(params)))
 	}
 
 	/// Builds a `prompts/list` request.
@@ -156,14 +156,14 @@ def McpClient {
 		if name.Len() == 0 {
 			return .Err(McpError.New(.InvalidParams, "prompt name must not be empty"))
 		}
-		let argsObj: Map[String, json.JsonValue] = [:]
+		let argsObj: Map[String, json.Value] = [:]
 		for k, v in arguments {
-			argsObj.Set(k, json.JsonValue.Str(v))
+			argsObj.Set(k, json.Value.Str(v))
 		}
-		let params: Map[String, json.JsonValue] = [:]
-		params.Set("name", json.JsonValue.Str(name))
-		params.Set("arguments", json.JsonValue.Obj(argsObj))
-		self.Request("prompts/get", .Some(json.JsonValue.Obj(params)))
+		let params: Map[String, json.Value] = [:]
+		params.Set("name", json.Value.Str(name))
+		params.Set("arguments", json.Value.Obj(argsObj))
+		self.Request("prompts/get", .Some(json.Value.Obj(params)))
 	}
 
 	/// Feeds a raw JSON-RPC response/batch from the server, removing matched pending requests.

@@ -43,11 +43,11 @@ def JsonRpcId {
 	}
 
 	/// Converts this identifier to a `std.json` value.
-	pub fun ToJson(self) -> json.JsonValue {
+	pub fun ToJson(self) -> json.Value {
 		match self {
-			.Int(n) => json.JsonValue.Int(n)
-			.Str(s) => json.JsonValue.Str(s)
-			.Null => json.JsonValue.Null
+			.Int(n) => json.Value.Int(n)
+			.Str(s) => json.Value.Str(s)
+			.Null => json.Value.Null
 		}
 	}
 
@@ -61,7 +61,7 @@ def JsonRpcId {
 pub struct JsonRpcError {
 	pub code: I64
 	pub message: String
-	pub data: ?json.JsonValue = .None
+	pub data: ?json.Value = .None
 }
 
 /// Backwards-compatible alias for `JsonRpcError`.
@@ -74,8 +74,8 @@ pub struct RpcMessage {
 	pub hasId: Bool = false
 	pub id: ?JsonRpcId = .None
 	pub method: String = ""
-	pub params: ?json.JsonValue = .None
-	pub result: ?json.JsonValue = .None
+	pub params: ?json.Value = .None
+	pub result: ?json.Value = .None
 	pub error: ?JsonRpcError = .None
 	pub reason: String = ""
 }
@@ -89,7 +89,7 @@ pub struct RpcDocument {
 /// A matched JSON-RPC response returned to a client.
 pub struct RpcResponse {
 	pub id: ?JsonRpcId = .None
-	pub result: ?json.JsonValue = .None
+	pub result: ?json.Value = .None
 	pub error: ?JsonRpcError = .None
 }
 
@@ -100,7 +100,7 @@ def RpcResponse {
 	}
 
 	/// Returns the result value when present.
-	pub fun Result(self) -> ?json.JsonValue {
+	pub fun Result(self) -> ?json.Value {
 		self.result
 	}
 }
@@ -109,13 +109,13 @@ def RpcResponse {
 pub struct RpcIncomingRequest {
 	pub id: JsonRpcId
 	pub method: String
-	pub params: ?json.JsonValue = .None
+	pub params: ?json.Value = .None
 }
 
 /// A server notification received by a client.
 pub struct RpcNotification {
 	pub method: String
-	pub params: ?json.JsonValue = .None
+	pub params: ?json.Value = .None
 }
 
 /// A text content block inside a tool call result or prompt message.
@@ -131,11 +131,15 @@ def ContentBlock {
 	}
 
 	/// Serializes this content block to JSON.
-	pub fun ToJson(self) -> json.JsonValue {
-		let m: Map[String, json.JsonValue] = [:]
-		m.Set("type", json.JsonValue.Str(if self.kind.Len() == 0 { "text" } else { self.kind }))
-		m.Set("text", json.JsonValue.Str(self.text))
-		json.JsonValue.Obj(m)
+	pub fun ToJson(self) -> json.Value {
+		let m: Map[String, json.Value] = [:]
+		m.Set("type", json.Value.Str(if self.kind.Len() == 0 {
+			"text"
+		} else {
+			self.kind
+		}))
+		m.Set("text", json.Value.Str(self.text))
+		json.Value.Obj(m)
 	}
 }
 
@@ -143,7 +147,7 @@ def ContentBlock {
 pub struct ToolResult {
 	pub content: List[ContentBlock] = []
 	pub isError: Bool = false
-	pub structuredContent: ?json.JsonValue = .None
+	pub structuredContent: ?json.Value = .None
 }
 
 def ToolResult {
@@ -159,13 +163,13 @@ def ToolResult {
 }
 
 /// Handler invoked for `tools/call` after strict `inputSchema` validation.
-pub type ToolHandler = (json.JsonValue) -> ToolResult ! McpError
+pub type ToolHandler = (json.Value) -> ToolResult ! McpError
 
 /// Registered tool definition (input schema is compiled when registered).
 pub struct ToolDef {
 	pub name: String
 	pub description: String = ""
-	pub inputSchema: String = "{\"type\":\"object\"}"
+	pub inputSchema: String = #"{"type":"object"}"#
 }
 
 /// One MCP resource descriptor.
@@ -262,7 +266,7 @@ struct ToolEntry {
 	pub spec: ToolDef
 	pub handler: ToolHandler
 	pub compiled: json_schema.CompiledSchema
-	pub schemaValue: json.JsonValue
+	pub schemaValue: json.Value
 }
 
 /// Internal registered resource entry.

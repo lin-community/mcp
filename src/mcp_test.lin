@@ -4,16 +4,16 @@ import std.json
 import std.strings
 import std.testing
 
-const TEST_ADD_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"a\",\"b\"],\"properties\":{\"a\":{\"type\":\"integer\"},\"b\":{\"type\":\"integer\"}},\"additionalProperties\":false}"
-const TEST_INIT_REQUEST: String = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"lin-test\",\"version\":\"1.0.0\"}}}"
-const TEST_INITIALIZED_NOTIF: String = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+const TEST_ADD_SCHEMA: String = #"{"type":"object","required":["a","b"],"properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"additionalProperties":false}"#
+const TEST_INIT_REQUEST: String = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"lin-test","version":"1.0.0"}}}"#
+const TEST_INITIALIZED_NOTIF: String = #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
 
-fun TestEmptyJsonList() -> List[json.JsonValue] {
-	let xs: List[json.JsonValue] = []
+fun TestEmptyJsonList() -> List[json.Value] {
+	let xs: List[json.Value] = []
 	xs
 }
 
-fun TestAddHandler(args: json.JsonValue) -> ToolResult ! McpError {
+fun TestAddHandler(args: json.Value) -> ToolResult ! McpError {
 	let m = match args {
 		.Obj(mm) => mm
 		_ => return .Err(McpError.New(.InvalidParams, "arguments must be an object"))
@@ -47,24 +47,24 @@ fun TestNewServer(t: ^testing.Test) -> McpServer {
 	server
 }
 
-fun TestParseReply(t: ^testing.Test, reply: ?String) -> json.JsonValue {
+fun TestParseReply(t: ^testing.Test, reply: ?String) -> json.Value {
 	let raw = match reply {
 		.Some(s) => s
 		.None => {
 			t.Fail("expected a JSON-RPC reply, got none")
-			return json.JsonValue.Null
+			return json.Value.Null
 		}
 	}
 	match json.Parse(raw) {
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail("reply is not valid JSON: " + e.ToString())
-			json.JsonValue.Null
+			json.Value.Null
 		}
 	}
 }
 
-fun TestReplyMap(t: ^testing.Test, reply: ?String) -> Map[String, json.JsonValue] {
+fun TestReplyMap(t: ^testing.Test, reply: ?String) -> Map[String, json.Value] {
 	let v = TestParseReply(t, reply)
 	match v {
 		.Obj(m) => m
@@ -75,14 +75,14 @@ fun TestReplyMap(t: ^testing.Test, reply: ?String) -> Map[String, json.JsonValue
 	}
 }
 
-fun TestObjField(m: Map[String, json.JsonValue], key: String) -> Map[String, json.JsonValue] {
+fun TestObjField(m: Map[String, json.Value], key: String) -> Map[String, json.Value] {
 	match m.Get(key) {
 		.Some(.Obj(inner)) => inner
 		_ => [:]
 	}
 }
 
-fun TestStrField(m: Map[String, json.JsonValue], key: String) -> String {
+fun TestStrField(m: Map[String, json.Value], key: String) -> String {
 	match m.Get(key) {
 		.Some(.Str(s)) => s
 		_ => ""
@@ -113,7 +113,10 @@ fun TestHandshakeAndFullMethodFlow(t: ^testing.Test) {
 	t.Equal(TestStrField(info, "name"), "lin-mcp-server")
 	t.Equal(TestStrField(info, "version"), "0.1.0")
 	let caps = TestObjField(result, "capabilities")
-	t.Assert(caps.Has("tools") && caps.Has("resources") && caps.Has("prompts"), "capabilities must advertise tools/resources/prompts")
+	t.Assert(
+		caps.Has("tools") && caps.Has("resources") && caps.Has("prompts"),
+		"capabilities must advertise tools/resources/prompts",
+	)
 	t.Equal(server.State().ToString(), "InitReceived")
 
 	match server.HandleMessage(TEST_INITIALIZED_NOTIF) {
@@ -123,12 +126,12 @@ fun TestHandshakeAndFullMethodFlow(t: ^testing.Test) {
 	t.Equal(server.State().ToString(), "Ready")
 
 	// ping
-	let ping = TestReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}"))
+	let ping = TestReplyMap(t, server.HandleMessage(#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#))
 	let pingResult = TestObjField(ping, "result")
 	t.Equal(pingResult.Len(), 0)
 
 	// tools/list
-	let list = TestReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}"))
+	let list = TestReplyMap(t, server.HandleMessage(#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#))
 	let listResult = TestObjField(list, "result")
 	let tools = match listResult.Get("tools") {
 		.Some(.Arr(items)) => items
@@ -144,7 +147,10 @@ fun TestHandshakeAndFullMethodFlow(t: ^testing.Test) {
 	}
 
 	// tools/call valid
-	let call = TestReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"add\",\"arguments\":{\"a\":2,\"b\":3}}}"))
+	let call = TestReplyMap(
+		t,
+		server.HandleMessage(#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"add","arguments":{"a":2,"b":3}}}"#),
+	)
 	let callResult = TestObjField(call, "result")
 	match callResult.Get("isError") {
 		.Some(.Bool(b)) => t.Assert(!b, "valid tool call must not be an error")
@@ -164,14 +170,17 @@ fun TestHandshakeAndFullMethodFlow(t: ^testing.Test) {
 	}
 
 	// resources/list and resources/read
-	let rlist = TestReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"resources/list\"}"))
+	let rlist = TestReplyMap(t, server.HandleMessage(#"{"jsonrpc":"2.0","id":5,"method":"resources/list"}"#))
 	let rlistRes = TestObjField(rlist, "result")
 	let resources = match rlistRes.Get("resources") {
 		.Some(.Arr(items)) => items
 		_ => TestEmptyJsonList()
 	}
 	t.Equal(resources.Len(), 1)
-	let read = TestReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/read\",\"params\":{\"uri\":\"docs://readme\"}}"))
+	let read = TestReplyMap(
+		t,
+		server.HandleMessage(#"{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"docs://readme"}}"#),
+	)
 	let readRes = TestObjField(read, "result")
 	let contents = match readRes.Get("contents") {
 		.Some(.Arr(items)) => items
@@ -187,14 +196,17 @@ fun TestHandshakeAndFullMethodFlow(t: ^testing.Test) {
 	}
 
 	// prompts/list and prompts/get
-	let plist = TestReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"prompts/list\"}"))
+	let plist = TestReplyMap(t, server.HandleMessage(#"{"jsonrpc":"2.0","id":7,"method":"prompts/list"}"#))
 	let plistRes = TestObjField(plist, "result")
 	let prompts = match plistRes.Get("prompts") {
 		.Some(.Arr(items)) => items
 		_ => TestEmptyJsonList()
 	}
 	t.Equal(prompts.Len(), 1)
-	let get = TestReplyMap(t, server.HandleMessage("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"prompts/get\",\"params\":{\"name\":\"greet\",\"arguments\":{\"who\":\"Lin\"}}}"))
+	let get = TestReplyMap(
+		t,
+		server.HandleMessage(#"{"jsonrpc":"2.0","id":8,"method":"prompts/get","params":{"name":"greet","arguments":{"who":"Lin"}}}"#),
+	)
 	let getRes = TestObjField(get, "result")
 	let msgs = match getRes.Get("messages") {
 		.Some(.Arr(items)) => items
@@ -215,7 +227,9 @@ fun TestHandshakeAndFullMethodFlow(t: ^testing.Test) {
 fun TestBatchRequestsAndNotificationNoReply(t: ^testing.Test) {
 	let server = TestNewServer(t)
 	TestInitAndReady(t, server)
-	let batch = "[" + "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"ping\"}," + "{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}," + "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/list\"}" + "]"
+	let batch = "[" + #"{"jsonrpc":"2.0","id":10,"method":"ping"},"# +
+		#"{"jsonrpc":"2.0","method":"ping"},"# +
+		#"{"jsonrpc":"2.0","id":11,"method":"tools/list"}"# + "]"
 	let reply = server.HandleMessage(batch)
 	let arr = match TestParseReply(t, reply) {
 		.Arr(items) => items
@@ -244,16 +258,16 @@ fun TestBatchRequestsAndNotificationNoReply(t: ^testing.Test) {
 		_ => t.Fail("batch response item must be an object")
 	}
 	// All-notification batch and single notification produce no reply.
-	let notifBatch = "[{\"jsonrpc\":\"2.0\",\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}]"
+	let notifBatch = #"[{"jsonrpc":"2.0","method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"}]"#
 	match server.HandleMessage(notifBatch) {
 		.None => {}
 		.Some(_) => t.Fail("all-notification batch must not reply")
 	}
-	match server.HandleMessage("{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}") {
+	match server.HandleMessage(#"{"jsonrpc":"2.0","method":"ping"}"#) {
 		.None => {}
 		.Some(_) => t.Fail("notification must not reply")
 	}
-	match server.HandleMessage("{\"jsonrpc\":\"2.0\",\"method\":\"unknown/notification\"}") {
+	match server.HandleMessage(#"{"jsonrpc":"2.0","method":"unknown/notification"}"#) {
 		.None => {}
 		.Some(_) => t.Fail("unknown notification must not reply")
 	}
@@ -262,12 +276,12 @@ fun TestBatchRequestsAndNotificationNoReply(t: ^testing.Test) {
 @Test
 fun TestProtocolVersionNegotiation(t: ^testing.Test) {
 	let serverA = McpServer.New(Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, McpLimits.Default())
-	let reqA = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"old\",\"version\":\"1\"}}}"
+	let reqA = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"old","version":"1"}}}"#
 	let resA = TestObjField(TestReplyMap(t, serverA.HandleMessage(reqA)), "result")
 	t.Equal(TestStrField(resA, "protocolVersion"), "2025-03-26")
 
 	let serverB = McpServer.New(Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, McpLimits.Default())
-	let reqB = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2099-01-01\",\"capabilities\":{},\"clientInfo\":{\"name\":\"future\",\"version\":\"1\"}}}"
+	let reqB = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2099-01-01","capabilities":{},"clientInfo":{"name":"future","version":"1"}}}"#
 	let resB = TestObjField(TestReplyMap(t, serverB.HandleMessage(reqB)), "result")
 	t.Equal(TestStrField(resB, "protocolVersion"), LATEST_PROTOCOL_VERSION)
 }
@@ -287,7 +301,7 @@ fun TestClientServerRoundTrip(t: ^testing.Test) {
 		.None => {}
 		.Some(_) => t.Fail("client initialized notification must not reply")
 	}
-	let callReq = t.AssertOk(client.CallToolRequest("add", json.JsonValue.Obj(["a": json.JsonValue.Int(20), "b": json.JsonValue.Int(22)])))
+	let callReq = t.AssertOk(client.CallToolRequest("add", json.Value.Obj(["a": json.Value.Int(20), "b": json.Value.Int(22)])))
 	let callReply = TestResponseToString(t, server.HandleMessage(callReq))
 	let callOutcome = t.AssertOk(client.HandleMessage(callReply))
 	t.Equal(callOutcome.responses.Len(), 1)
@@ -306,8 +320,8 @@ fun TestClientServerRoundTrip(t: ^testing.Test) {
 	}
 
 	// Server-initiated request and notification are surfaced separately.
-	let srvReq = "{\"jsonrpc\":\"2.0\",\"id\":\"srv-1\",\"method\":\"roots/list\"}"
-	let srvNotif = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}"
+	let srvReq = #"{"jsonrpc":"2.0","id":"srv-1","method":"roots/list"}"#
+	let srvNotif = #"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#
 	let batch = "[" + srvReq + "," + srvNotif + "]"
 	let inbound = t.AssertOk(client.HandleMessage(batch))
 	t.Equal(inbound.serverRequests.Len(), 1)
@@ -341,7 +355,7 @@ fun TestJsonRpcEncodeDecodeRoundTrip(t: ^testing.Test) {
 	}
 	t.Assert(JsonRpcId.Int(1).Key() != JsonRpcId.Str("1").Key(), "int and string ids must not collide")
 
-	let resp = EncodeResultResponse(JsonRpcId.Str("abc"), json.JsonValue.Obj(["ok": json.JsonValue.Bool(true)]))
+	let resp = EncodeResultResponse(JsonRpcId.Str("abc"), json.Value.Obj(["ok": json.Value.Bool(true)]))
 	let rdoc = t.AssertOk(ParseDocument(resp, limits))
 	t.Assert(rdoc.messages[0].valid && rdoc.messages[0].isResponse, "encoded response must parse as response")
 	match rdoc.messages[0].id {

@@ -36,7 +36,9 @@ pub fun IsSupportedProtocolVersion(version: String) -> Bool {
 
 /// Echoes a supported client version or falls back to the latest supported revision.
 pub fun NegotiateProtocolVersion(requested: String) -> String {
-	if IsSupportedProtocolVersion(requested) { return requested }
+	if IsSupportedProtocolVersion(requested) {
+		return requested
+	}
 	LATEST_PROTOCOL_VERSION
 }
 
