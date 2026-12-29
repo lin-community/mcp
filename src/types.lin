@@ -65,7 +65,7 @@ pub struct JsonRpcError {
 }
 
 /// Backwards-compatible alias for `JsonRpcError`.
-pub type RpcError = JsonRpcError
+pub alias RpcError = JsonRpcError
 
 /// One parsed JSON-RPC message (request, notification, response, or invalid entry).
 pub struct RpcMessage {
@@ -163,7 +163,7 @@ def ToolResult {
 }
 
 /// Handler invoked for `tools/call` after strict `inputSchema` validation.
-pub type ToolHandler = (json.Value) -> ToolResult ! McpError
+pub alias ToolHandler = (json.Value) -> ToolResult ! McpError
 
 /// Registered tool definition (input schema is compiled when registered).
 pub struct ToolDef {
@@ -195,7 +195,7 @@ def ResourceContent {
 }
 
 /// Handler invoked for `resources/read` with the requested URI.
-pub type ResourceHandler = (String) -> ResourceContent ! McpError
+pub alias ResourceHandler = (String) -> ResourceContent ! McpError
 
 /// One argument accepted by a registered prompt.
 pub struct PromptArgument {
@@ -234,7 +234,7 @@ def PromptResult {
 }
 
 /// Handler invoked for `prompts/get` with validated string arguments.
-pub type PromptHandler = (Map[String, String]) -> PromptResult ! McpError
+pub alias PromptHandler = (Map[String, String]) -> PromptResult ! McpError
 
 /// Creates a tool definition (schema compilation happens in `McpServer.RegisterTool`).
 pub fun NewTool(name: String, description: String, inputSchemaJson: String) -> ToolDef {
