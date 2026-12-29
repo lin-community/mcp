@@ -121,6 +121,10 @@ import std.http
 let adapter = mcp.HttpAdapter.New() // endpoint "/mcp", loopback Origin policy
 let handler = (req: http.Request) => adapter.HandleStd(server, req)
 // srv.Serve(handler)
+
+// Or opt in to smart-http ^0.1.0 (unlimited keep-alive, bounded body, RFC 9112 smuggling defense, auth header zeroization):
+let smartAdapter = mcp.SmartMcpHttpAdapter.New(server)
+// var smartSrv = smartAdapter.ListenAndStart("127.0.0.1", 8080u16)
 ```
 
 For `grove.web` or any other framework, copy its request into `mcp.HttpRequest{ method; path; headers; body }`, call `adapter.Handle(server, req)`, and copy `status` / `headers` / `body` back. Non-loopback browser origins must be listed in `HttpAdapterOptions.allowedOrigins`.
@@ -135,7 +139,7 @@ For `grove.web` or any other framework, copy its request into `mcp.HttpRequest{ 
 - Server: `McpServer.New(info, limits)`, `McpServer.NewWith(ServerOptions)`, `RegisterTool(spec, handler)`, `RegisterResource`, `RegisterPrompt`, `HandleMessage`, `HandleMessageChecked`, `Limits`, `ExposeInternalErrors`, `State`, `ToolCount`, `ResourceCount`, `PromptCount`
 - Client: `McpClient.New()`, `McpClient.NewWith(ClientOptions)`, `Request`, `Notify`, `InitializeRequest`, `InitializedNotification`, `PingRequest`, `ListToolsRequest`, `CallToolRequest`, `ListResourcesRequest`, `ReadResourceRequest`, `ListPromptsRequest`, `GetPromptRequest`, `HandleMessage`, `PendingCount`, `ClearPending`, `PeekNextId`
 - stdio (`HAS_PROCESS`): `StdioFramer` (`New`, `NewWith`, `Feed`, `Flush`, `Reset`), `StdioFrame`, `EncodeStdioMessage`, `ServeStdio`
-- HTTP (`HAS_NET`): `HttpRequest`, `HttpResponse`, `HttpAdapterOptions`, `HttpAdapter` (`New`, `NewWith`, `Options`, `Handle`, `HandleStd`), `ParseOriginHost`, `IsLoopbackOrigin`, `IsOriginAllowed`, `NormalizePath`, `FormatSseMessage`, `FormatSseBody`
+- HTTP (`HAS_NET`): `HttpRequest`, `HttpResponse`, `HttpAdapterOptions`, `HttpAdapter` (`New`, `NewWith`, `Options`, `Handle`, `HandleStd`), `SmartMcpHttpAdapter` (`New`, `NewWith`, `WithServerConfig`, `ServeHttp`, `BuildServer`, `ListenAndStart`), `ParseOriginHost`, `IsLoopbackOrigin`, `IsOriginAllowed`, `NormalizePath`, `FormatSseMessage`, `FormatSseBody`
 
 ## Methods and Security Rules
 

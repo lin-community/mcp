@@ -1,0 +1,235 @@
+//! Live loopback E2E tests and quick `@Bench` for `SmartMcpHttpAdapter` over `smart-http`.
+
+@file:When(BuildTarget.IS_TEST && BuildTarget.HAS_NET)
+
+import smart_http
+import std.json
+import std.net
+import std.testing
+import std.time
+
+fun McpWriteAllTcp(var tcp: net.TcpStream, data: Slice[U8]) -> Unit ! String {
+	var off: I64 = 0
+	for off < data.Len() {
+		match tcp.Write(data[off..data.Len()]) {
+			.Ok(n) => {
+				if n <= 0 {
+					return .Err("zero tcp write")
+				}
+				off += n
+			}
+			.Err(e) => return .Err(e.message)
+		}
+	}
+	.Ok(.())
+}
+
+fun McpReadUntilContains(var tcp: net.TcpStream, needle: String, maxBytes: I64) -> String ! String {
+	tcp.SetReadTimeout(time.Duration.FromMillis(3000))
+	let buf = List[U8].WithCapacity(1024)
+	for buf.Len() < maxBytes {
+		match tcp.Read(buf, 4096) {
+			.Ok(n) => {
+				if n == 0 {
+					break
+				}
+				let s = String.FromBytes(buf.AsSlice())
+				if s.Contains(needle) {
+					return .Ok(s)
+				}
+			}
+			.Err(e) => return .Err(e.message)
+		}
+	}
+	.Ok(String.FromBytes(buf.AsSlice()))
+}
+
+fun McpConnectLoopback(t: ^testing.Test, port: U16) -> net.TcpStream {
+	let addr = t.AssertSome(net.SocketAddr.Parse("127.0.0.1:" + port.ToString()))
+	t.AssertOk(net.TcpStream.Connect(addr))
+}
+
+fun MakeSmartMcpTestServer(t: ^testing.Test, maxMsgBytes: I64) -> McpServer {
+	var lim = McpLimits.Default()
+	lim.maxMessageBytes = maxMsgBytes
+	let srv = McpServer.New(Implementation{ name: "smart-mcp"; version: "0.1.3" }, lim)
+	let schema = #"{"type":"object","required":["x"],"properties":{"x":{"type":"integer"}},"additionalProperties":false}"#
+	t.AssertOk(srv.RegisterTool(NewTool("inc", "Increment integer", schema), (args: json.Value) => {
+		let m = match args {
+			.Obj(mm) => mm
+			_ => return .Err(McpError.New(.InvalidParams, "expected object"))
+		}
+		let x = match m.Get("x") {
+			.Some(.Int(n)) => n
+			_ => 0
+		}
+		.Ok(ToolResult.Text((x + 1).ToString()))
+	}))
+	srv
+}
+
+// Placed FIRST for clean `--race` concurrent keep-alive execution.
+@Test
+fun TestSmartMcpHttpAdapterConcurrentKeepAliveLoopback(t: ^testing.Test) {
+	let mcpSrv = MakeSmartMcpTestServer(t, 65536)
+	let initBody = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"cli","version":"1"}}}"#
+	let notifBody = #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+	t.Assert(mcpSrv.HandleMessage(initBody).IsSome())
+	t.Assert(mcpSrv.HandleMessage(notifBody).IsNone())
+
+	let adapter = SmartMcpHttpAdapter.New(mcpSrv)
+	t.Equal(adapter.Config().maxKeepAliveRequests, 0)
+	var httpSrv = t.AssertOk(adapter.ListenAndStart("127.0.0.1", 0u16))
+	let port = httpSrv.BoundPort()
+	t.Assert(port > 0u16)
+
+	let workers: I64 = 4
+	let doneCh = Channel[Bool].New(workers)
+	var w: I64 = 0
+	for w < workers {
+		let wid = w
+		_ = spawn {
+			let addr = match net.SocketAddr.Parse("127.0.0.1:" + port.ToString()) {
+				.Some(a) => a
+				.None => {
+					_ = doneCh.TrySend(false)
+					return
+				}
+			}
+			var cli = match net.TcpStream.Connect(addr) {
+				.Ok(c) => c
+				.Err(_) => {
+					_ = doneCh.TrySend(false)
+					return
+				}
+			}
+			var ok = true
+			var k: I64 = 0
+			for k < 4 {
+				let val = wid * 10 + k
+				let body = #"{"jsonrpc":"2.0","id":"# + (val + 100).ToString() +
+					#","method":"tools/call","params":{"name":"inc","arguments":{"x":"# +
+					val.ToString() + "}}}"
+				let wire = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
+					body.Len().ToString() + "\r\n\r\n" + body
+				match McpWriteAllTcp(var cli, wire.Bytes()) {
+					.Ok(_) => {}
+					.Err(_) => {
+						ok = false
+						break
+					}
+				}
+				let want = #""text":""# + (val + 1).ToString() + "\""
+				match McpReadUntilContains(var cli, want, 4096) {
+					.Ok(resp) => {
+						if !resp.Contains("HTTP/1.1 200 OK") ||
+								!resp.Contains("Connection: keep-alive") || !resp.Contains(want) {
+							ok = false
+							break
+						}
+					}
+					.Err(_) => {
+						ok = false
+						break
+					}
+				}
+				k += 1
+			}
+			cli.Close()
+			_ = doneCh.TrySend(ok)
+		}
+		w += 1
+	}
+
+	var done: I64 = 0
+	for done < workers {
+		match doneCh.RecvTimeoutMs(5000) {
+			.Ok(ok) => t.Assert(ok, "concurrent MCP smart-http worker failed")
+			_ => t.Fail("concurrent MCP smart-http worker timed out")
+		}
+		done += 1
+	}
+
+	httpSrv.Shutdown()
+	t.Assert(httpSrv.PoolStats().reused >= 1)
+}
+
+@Test
+fun TestSmartMcpHttpAdapterSseBoundedBodyZeroLeakAndSecurity(t: ^testing.Test) {
+	let mcpSrv = MakeSmartMcpTestServer(t, 256)
+	let adapter = SmartMcpHttpAdapter.New(mcpSrv)
+	var httpSrv = t.AssertOk(adapter.ListenAndStart("127.0.0.1", 0u16))
+	let port = httpSrv.BoundPort()
+
+	// 1. Live Streamable HTTP lifecycle on a single keep-alive connection:
+	//    initialize (JSON + Authorization header for zeroization), notification (202), SSE tools/call!
+	var cli = McpConnectLoopback(t, port)
+	let initBody = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}}}"#
+	let initReq = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://127.0.0.1:3000\r\nAuthorization: Bearer mcp-top-secret-token\r\nX-Api-Key: secret-api-key\r\nContent-Type: application/json\r\nContent-Length: " +
+		initBody.Len().ToString() + "\r\n\r\n" + initBody
+	_ = t.AssertOk(McpWriteAllTcp(var cli, initReq.Bytes()))
+	let initResp = t.AssertOk(McpReadUntilContains(var cli, "smart-mcp", 4096))
+	t.Assert(initResp.Contains("HTTP/1.1 200 OK"))
+	t.Assert(initResp.Contains("application/json"))
+
+	let notifBody = #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+	let notifReq = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
+		notifBody.Len().ToString() + "\r\n\r\n" + notifBody
+	_ = t.AssertOk(McpWriteAllTcp(var cli, notifReq.Bytes()))
+	let notifResp = t.AssertOk(McpReadUntilContains(var cli, "202 Accepted", 4096))
+	t.Assert(notifResp.Contains("HTTP/1.1 202 Accepted"))
+
+	// SSE response mode (`Accept: text/event-stream`).
+	let sseBody = #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inc","arguments":{"x":41}}}"#
+	let sseReq = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\nContent-Type: application/json\r\nContent-Length: " +
+		sseBody.Len().ToString() + "\r\n\r\n" + sseBody
+	_ = t.AssertOk(McpWriteAllTcp(var cli, sseReq.Bytes()))
+	let sseResp = t.AssertOk(McpReadUntilContains(var cli, "42", 4096))
+	t.Assert(sseResp.Contains("HTTP/1.1 200 OK"))
+	t.Assert(sseResp.Contains("text/event-stream"))
+	t.Assert(sseResp.Contains("event: message\ndata: "))
+
+	// DNS-rebinding Origin rejection (403 Forbidden).
+	let evilReq = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+	_ = t.AssertOk(McpWriteAllTcp(var cli, evilReq.Bytes()))
+	let evilResp = t.AssertOk(McpReadUntilContains(var cli, "Forbidden origin", 4096))
+	t.Assert(evilResp.Contains("HTTP/1.1 403 Forbidden"))
+	cli.Close()
+
+	// 2. Bounded body enforcement at wire layer -> 413 Payload Too Large + Connection: close.
+	var bigCli = McpConnectLoopback(t, port)
+	let bigReq = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 512\r\n\r\n"
+	_ = t.AssertOk(McpWriteAllTcp(var bigCli, bigReq.Bytes()))
+	let bigResp = t.AssertOk(McpReadUntilContains(var bigCli, "413 Payload Too Large", 4096))
+	t.Assert(bigResp.Contains("Connection: close"))
+	bigCli.Close()
+
+	// 3. RFC 9112 request smuggling rejection -> 400 Bad Request + Connection: close.
+	var smgCli = McpConnectLoopback(t, port)
+	let smgReq = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+	_ = t.AssertOk(McpWriteAllTcp(var smgCli, smgReq.Bytes()))
+	let smgResp = t.AssertOk(McpReadUntilContains(var smgCli, "400 Bad Request", 4096))
+	t.Assert(smgResp.Contains("Connection: close"))
+	smgCli.Close()
+
+	httpSrv.Shutdown()
+	t.Assert(httpSrv.PoolStats().totalZeroizedBytes > 0)
+}
+
+@Bench
+fun BenchSmartMcpHttpAdapterServeHttp(b: ^testing.Bench) {
+	let srv = McpServer.New(Implementation{ name: "bench-mcp"; version: "0.1.3" }, McpLimits.Default())
+	_ = srv.HandleMessage(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"b","version":"1"}}}"#)
+	_ = srv.HandleMessage(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+	let adapter = SmartMcpHttpAdapter.New(srv)
+	let pingBody = #"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.Bytes()
+	let ctxBox = box smart_http.RequestCtx.New(1)
+	b.Iter { =>
+		_ = (*ctxBox).Reset()
+		(*ctxBox).SetRequestLine(.Post, "/mcp", "/mcp", "", .Http11)
+		(*ctxBox).AddRequestHeader("Content-Type", "application/json")
+		(*ctxBox).AppendBodyBytes(pingBody)
+		adapter.ServeHttp(var *ctxBox)
+		b.Keep((*ctxBox).StatusCode())
+	}
+}

@@ -121,6 +121,10 @@ import std.http
 let adapter = mcp.HttpAdapter.New() // 默认端点 "/mcp"，仅允许回环 Origin
 let handler = (req: http.Request) => adapter.HandleStd(server, req)
 // srv.Serve(handler)
+
+// 也可选用 smart-http ^0.1.0 适配器（无限 keep-alive、有界请求体、RFC 9112 走私防御与鉴权头零化）：
+let smartAdapter = mcp.SmartMcpHttpAdapter.New(server)
+// var smartSrv = smartAdapter.ListenAndStart("127.0.0.1", 8080u16)
 ```
 
 对于 `grove.web` 或其他框架，将请求复制到 `mcp.HttpRequest{ method; path; headers; body }`，调用 `adapter.Handle(server, req)`，再将 `status` / `headers` / `body` 写回响应。非回环浏览器 Origin 必须在 `HttpAdapterOptions.allowedOrigins` 中显式列出。
@@ -135,7 +139,7 @@ let handler = (req: http.Request) => adapter.HandleStd(server, req)
 - 服务端：`McpServer.New(info, limits)`、`McpServer.NewWith(ServerOptions)`、`RegisterTool(spec, handler)`、`RegisterResource`、`RegisterPrompt`、`HandleMessage`、`HandleMessageChecked`、`Limits`、`ExposeInternalErrors`、`State`、`ToolCount`、`ResourceCount`、`PromptCount`
 - 客户端：`McpClient.New()`、`McpClient.NewWith(ClientOptions)`、`Request`、`Notify`、`InitializeRequest`、`InitializedNotification`、`PingRequest`、`ListToolsRequest`、`CallToolRequest`、`ListResourcesRequest`、`ReadResourceRequest`、`ListPromptsRequest`、`GetPromptRequest`、`HandleMessage`、`PendingCount`、`ClearPending`、`PeekNextId`
 - stdio（`HAS_PROCESS`）：`StdioFramer`（`New`、`NewWith`、`Feed`、`Flush`、`Reset`）、`StdioFrame`、`EncodeStdioMessage`、`ServeStdio`
-- HTTP（`HAS_NET`）：`HttpRequest`、`HttpResponse`、`HttpAdapterOptions`、`HttpAdapter`（`New`、`NewWith`、`Options`、`Handle`、`HandleStd`）、`ParseOriginHost`、`IsLoopbackOrigin`、`IsOriginAllowed`、`NormalizePath`、`FormatSseMessage`、`FormatSseBody`
+- HTTP（`HAS_NET`）：`HttpRequest`、`HttpResponse`、`HttpAdapterOptions`、`HttpAdapter`（`New`、`NewWith`、`Options`、`Handle`、`HandleStd`）、`SmartMcpHttpAdapter`（`New`、`NewWith`、`WithServerConfig`、`ServeHttp`、`BuildServer`、`ListenAndStart`）、`ParseOriginHost`、`IsLoopbackOrigin`、`IsOriginAllowed`、`NormalizePath`、`FormatSseMessage`、`FormatSseBody`
 
 ## 方法与安全规则
 

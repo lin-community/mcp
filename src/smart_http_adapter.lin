@@ -1,0 +1,145 @@
+//! Opt-in `smart-http ^0.1.0` adapter bridging MCP Streamable HTTP / JSON-RPC (+ SSE framing)
+//! onto `smart_http.HttpHandler` and `smart_http.SmartHttpServer` with unlimited keep-alive
+//! (`maxKeepAliveRequests = 0`), bounded body enforcement, RFC 9112 smuggling defense, and
+//! zero-leak pooled `RequestCtx` auth-header zeroization.
+
+@file:When(BuildTarget.HAS_NET)
+
+import smart_http
+
+fun BuildMcpSmartHttpConfig(server: McpServer) -> smart_http.HttpServerConfig {
+	var cfg = smart_http.HttpServerConfig.Default()
+	let maxMsg = server.Limits().maxMessageBytes
+	if maxMsg > 0 {
+		cfg.limits.maxBodyBytes = maxMsg
+		cfg.limits.maxBufferedBodyBytes = maxMsg
+	}
+	cfg
+}
+
+/// Converts a pooled `smart_http.RequestCtx` into a framework-neutral MCP `HttpRequest`.
+pub fun SmartCtxToMcpRequest(ctx: smart_http.RequestCtx) -> HttpRequest {
+	let target = if ctx.RawTarget().Len() > 0 {
+		ctx.RawTarget()
+	} else if ctx.RawQuery().Len() > 0 {
+		ctx.Path() + "?" + ctx.RawQuery()
+	} else if ctx.Path().Len() > 0 {
+		ctx.Path()
+	} else {
+		"/"
+	}
+	let headers: Map[String, String] = [:]
+	let hdrs = ctx.Headers()
+	var i: I64 = 0
+	for i < hdrs.Len() {
+		let h = hdrs[i]
+		match McpHeaderGetCI(headers, h.name) {
+			.Some(existing) => {
+				let sep = if AsciiEqCIStr(h.name, "cookie") {
+					"; "
+				} else {
+					", "
+				}
+				headers.Set(h.name, existing + sep + h.value)
+			}
+			.None => {
+				headers.Set(h.name, h.value)
+			}
+		}
+		i += 1
+	}
+	HttpRequest{
+		method: ctx.Method().AsStr()
+		path: target
+		headers: headers
+		body: ctx.BodyString()
+	}
+}
+
+/// Writes an MCP `HttpResponse` (JSON-RPC or SSE event stream) onto `ctx`.
+pub fun WriteMcpResponseToSmartCtx(resp: HttpResponse, var ctx: smart_http.RequestCtx) {
+	ctx.SetStatus(resp.status)
+	for k, v in resp.headers {
+		ctx.SetHeader(k, v)
+	}
+	if resp.body.Len() > 0 {
+		ctx.WriteString(resp.body)
+	}
+}
+
+/// Opt-in `smart-http ^0.1.0` adapter serving an `McpServer` over Streamable HTTP / SSE.
+///
+/// Defaults to `maxKeepAliveRequests = 0` (unlimited keep-alive), enforces `server.Limits().maxMessageBytes`
+/// at both the `smart-http` wire framing layer and MCP JSON-RPC layer, and relies on `smart-http`'s
+/// `RequestCtxPool` to explicitly zeroize sensitive auth headers (`Authorization`, `X-Api-Key`, `Cookie`)
+/// and request/response body buffers between keep-alive requests.
+pub struct SmartMcpHttpAdapter {
+	server: McpServer
+	adapter: HttpAdapter
+	cfg: smart_http.HttpServerConfig
+}
+
+def SmartMcpHttpAdapter {
+	/// Creates an adapter serving `/mcp` with loopback Origin defense and bounded `smart-http` limits.
+	pub fun New(server: McpServer) -> SmartMcpHttpAdapter {
+		SmartMcpHttpAdapter{
+			server: server
+			adapter: HttpAdapter.New()
+			cfg: BuildMcpSmartHttpConfig(server)
+		}
+	}
+
+	/// Creates an adapter with explicit `HttpAdapterOptions`.
+	pub fun NewWith(server: McpServer, options: HttpAdapterOptions) -> SmartMcpHttpAdapter {
+		SmartMcpHttpAdapter{
+			server: server
+			adapter: HttpAdapter.NewWith(options)
+			cfg: BuildMcpSmartHttpConfig(server)
+		}
+	}
+
+	/// Returns a copy configured with a custom `smart_http.HttpServerConfig`.
+	pub fun WithServerConfig(self, cfg: smart_http.HttpServerConfig) -> SmartMcpHttpAdapter {
+		var next = self
+		next.cfg = cfg
+		next
+	}
+
+	/// Returns the active `smart_http.HttpServerConfig`.
+	pub fun Config(self) -> smart_http.HttpServerConfig {
+		self.cfg
+	}
+
+	/// Returns the underlying `HttpAdapterOptions`.
+	pub fun Options(self) -> HttpAdapterOptions {
+		self.adapter.Options()
+	}
+
+	/// Returns a `smart_http.HttpHandlerFn` closure backed by this adapter.
+	pub fun AsHandler(self) -> smart_http.HttpHandlerFn {
+		let a = self
+		(var ctx: smart_http.RequestCtx) => a.ServeHttp(var ctx)
+	}
+
+	/// Builds an unstarted `smart_http.SmartHttpServer` hosting this MCP endpoint.
+	pub fun BuildServer(self) -> smart_http.SmartHttpServer {
+		smart_http.SmartHttpServer.New(self.cfg, self.AsHandler())
+	}
+
+	/// Binds and starts a `smart_http.SmartHttpServer` on `host:port` (pass `0u16` for ephemeral port).
+	pub fun ListenAndStart(self, host: String, port: U16) -> smart_http.SmartHttpServer ! smart_http.HttpError {
+		var srv = self.BuildServer()
+		try srv.Listen(host, port)
+		try srv.Start()
+		.Ok(srv)
+	}
+}
+
+def SmartMcpHttpAdapter: smart_http.HttpHandler {
+	/// Dispatches one pooled `smart_http.RequestCtx` through `HttpAdapter.Handle`.
+	pub fun ServeHttp(self, var ctx: smart_http.RequestCtx) {
+		let req = SmartCtxToMcpRequest(ctx)
+		let resp = self.adapter.Handle(self.server, req)
+		WriteMcpResponseToSmartCtx(resp, var ctx)
+	}
+}

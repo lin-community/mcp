@@ -9,3 +9,4 @@ license = "Apache-2.0"
 
 [dependencies]
 json_schema = { pkg = "lin-community/json-schema", version = ">=0.1.0" }
+smart_http = { pkg = "lin-community/smart-http", version = "^0.1.0" }
