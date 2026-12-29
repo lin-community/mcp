@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-纯 Lin 实现的 **Model Context Protocol（MCP）** SDK：Sans-IO JSON-RPC 2.0 协议核、`McpServer`、`McpClient`、有界 stdio 分帧与 Streamable HTTP / SSE 适配器，调用工具前强制使用 `json-schema` 严格校验参数，并严格校验 HTTP `Origin`。
+纯 Lin 实现的 **Model Context Protocol（MCP）** SDK：Sans-IO JSON-RPC 2.0 协议核、`McpServer`、`McpClient`、有界 stdio 分帧与 Streamable HTTP / SSE 适配器，调用工具前强制使用 `json-schema` 严格校验参数，并严格校验 HTTP `Origin`。要求 Lin `>=0.22.0`。
 
 ## 功能特性
 
@@ -17,14 +17,16 @@
 - **防 DNS rebinding**：任何携带 `Origin` 请求头的请求必须来自回环地址（`localhost`、`127.0.0.1`、`[::1]`，任意端口）或显式白名单（`HttpAdapterOptions.allowedOrigins`）。`Origin: null`、畸形 Origin 与外部 Origin 一律以 HTTP `403` 拒绝。
 - **`McpClient`**：Sans-IO 请求/通知构造器（`InitializeRequest`、`InitializedNotification`、`PingRequest`、`ListToolsRequest`、`CallToolRequest`、`ListResourcesRequest`、`ReadResourceRequest`、`ListPromptsRequest`、`GetPromptRequest`）、按类型化 `id`（字符串/整数/null）关联响应、在途请求上限，并分别暴露服务端请求与通知。
 - **并发安全**：服务端注册表、会话状态与客户端 pending 表在有线程目标上由 `Channel[Bool]` 信号量保护（无手写自旋锁）。`McpServer.HandleMessage` 可安全并发调用；`--race` 压测覆盖 4 协程 × 250 次全链路调用。
-- **纯 Lin**：零 `unsafe`、无 FFI、不手写 `pure` 字段；仅依赖注册表包 `lin-community/json-schema >=0.1.0`（传递依赖 `lin-community/regex 0.1.1`）。
+- **纯 Lin**：零 `unsafe`、无 FFI、不手写 `pure` 字段；仅依赖注册表包 `lin-community/json-schema >=0.1.0`（传递依赖 `lin-community/regex 0.1.1`）。`0.1.3` 已迁移至 `std.json.{Value, ParseConfig}`、清零 `WARN005`，并消除了 JSON-RPC 解析中的重复 `Map.Has` + `Get` 查找。
 
 ## 安装
 
 ```toml
 [dependencies]
-mcp = { pkg = "lin-community/mcp", version = ">=0.1.0" }
+mcp = { pkg = "lin-community/mcp", version = "0.1.3" }
 ```
+
+要求 Lin `>=0.22.0`。
 
 本包清单声明的注册表依赖如下：
 
@@ -50,7 +52,7 @@ import mcp
 import mcp
 import std.json
 
-fun AddHandler(args: json.JsonValue) -> mcp.ToolResult ! mcp.McpError {
+fun AddHandler(args: json.Value) -> mcp.ToolResult ! mcp.McpError {
 	let m = match args {
 		.Obj(mm) => mm
 		_ => return .Err(mcp.McpError.New(.InvalidParams, "arguments must be an object"))
@@ -87,7 +89,7 @@ pub fun Main() {
 	}
 	_ = server.HandleMessage(notif)
 
-	let callReq = match client.CallToolRequest("add", json.JsonValue.Obj(["a": json.JsonValue.Int(2), "b": json.JsonValue.Int(3)])) {
+	let callReq = match client.CallToolRequest("add", json.Value.Obj(["a": json.Value.Int(2), "b": json.Value.Int(3)])) {
 		.Ok(s) => s
 		.Err(_) => ""
 	}
@@ -190,7 +192,7 @@ examples/
 
 ## 性能基线
 
-环境：隔离官方 **Lin 0.20.2**（`aarch64-macos`），注册表依赖 `lin-community/json-schema 0.1.0`（及其 `regex 0.1.1`），命令：
+历史基线测于隔离官方 **Lin 0.20.2**（`aarch64-macos`），注册表依赖 `lin-community/json-schema 0.1.0`（及其 `regex 0.1.1`），早于 `0.1.3` 的 `std.json.{Value, ParseConfig}` 迁移与重复 `Map.Has` + `Get` 查找消除：
 
 ```bash
 lin bench . --samples 5 --time 200ms
@@ -229,7 +231,7 @@ lin bench . --samples 5 --time 200ms
 - **stdio 分帧**：消息按行分隔且不得包含原始 CR/LF；末尾未换行的行仅在 EOF/Flush 时处理。极小的 `maxMessageBytes` 值可能会将错误响应替换为固定的有界回退行。
 - **JSON Schema 子集**：工具 `inputSchema` 校验继承 `lin-community/json-schema 0.1.0` 的 Draft 2020-12 子集限制（不支持远程 `$ref` 拉取、使用线性时间正则方言、除非 schema 自身注册否则仅支持本地 `$ref`）。
 - **协议版本**：仅识别 `2025-03-26` 与 `2025-06-18`；其他请求版本协商至 `2025-06-18`。尽管 `2025-06-18` 规范移除了批量请求，按任务要求本包在两个版本下均支持 JSON-RPC 批量请求。
-- **`--race` 共享 schema 说明**：竞态压测使用的 schema 不含正则 `pattern` 关键字，以避免工作区 `LIN_ISSUES.md` #ISSUE-062 中记录的 Lin 0.20.2 `--race` 误报。
+- **`--race` 共享 schema 说明**：竞态压测使用的 schema 不含正则 `pattern` 关键字，以规避旧版 Lin `0.20.2` 下共享正则在 `--race` 模式中的历史误报。
 
 ## 许可证
 

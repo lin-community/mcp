@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Pure-Lin **Model Context Protocol (MCP)** SDK: a Sans-IO JSON-RPC 2.0 protocol core, `McpServer`, `McpClient`, bounded stdio framing, and a Streamable HTTP / SSE adapter with strict `json-schema` argument validation and Origin checks.
+Pure-Lin **Model Context Protocol (MCP)** SDK: a Sans-IO JSON-RPC 2.0 protocol core, `McpServer`, `McpClient`, bounded stdio framing, and a Streamable HTTP / SSE adapter with strict `json-schema` argument validation and Origin checks. Requires Lin `>=0.22.0`.
 
 ## Features
 
@@ -17,14 +17,16 @@ Pure-Lin **Model Context Protocol (MCP)** SDK: a Sans-IO JSON-RPC 2.0 protocol c
 - **DNS-rebinding defense**: any request carrying an `Origin` header must be a loopback origin (`localhost`, `127.0.0.1`, `[::1]`, any port) or an explicitly whitelisted origin (`HttpAdapterOptions.allowedOrigins`). `Origin: null`, malformed origins, and external origins are rejected with HTTP `403`.
 - **`McpClient`**: Sans-IO request/notification builders (`InitializeRequest`, `InitializedNotification`, `PingRequest`, `ListToolsRequest`, `CallToolRequest`, `ListResourcesRequest`, `ReadResourceRequest`, `ListPromptsRequest`, `GetPromptRequest`), response correlation by typed id (`string` / `integer` / `null`), pending-request cap, and separate surfacing of server requests/notifications.
 - **Concurrency**: server registries, session state, and client pending maps are guarded by a `Channel[Bool]` semaphore on threaded targets (no hand-written spinlocks). `McpServer.HandleMessage` is safe for concurrent calls; the `--race` stress test runs 4 coroutines × 250 full-chain calls.
-- **Pure Lin**: zero `unsafe`, no FFI, no hand-written `pure` field; registry-only dependencies `lin-community/json-schema >=0.1.0` (transitively `lin-community/regex 0.1.1`).
+- **Pure Lin**: zero `unsafe`, no FFI, no hand-written `pure` field; registry-only dependencies `lin-community/json-schema >=0.1.0` (transitively `lin-community/regex 0.1.1`). In `0.1.3`, migrated to `std.json.{Value, ParseConfig}`, cleared `WARN005`, and eliminated duplicate `Map.Has` + `Get` lookups in JSON-RPC parsing.
 
 ## Installation
 
 ```toml
 [dependencies]
-mcp = { pkg = "lin-community/mcp", version = ">=0.1.0" }
+mcp = { pkg = "lin-community/mcp", version = "0.1.3" }
 ```
+
+Requires Lin `>=0.22.0`.
 
 The package manifest declares the registry dependency as:
 
@@ -50,7 +52,7 @@ import mcp
 import mcp
 import std.json
 
-fun AddHandler(args: json.JsonValue) -> mcp.ToolResult ! mcp.McpError {
+fun AddHandler(args: json.Value) -> mcp.ToolResult ! mcp.McpError {
 	let m = match args {
 		.Obj(mm) => mm
 		_ => return .Err(mcp.McpError.New(.InvalidParams, "arguments must be an object"))
@@ -87,7 +89,7 @@ pub fun Main() {
 	}
 	_ = server.HandleMessage(notif)
 
-	let callReq = match client.CallToolRequest("add", json.JsonValue.Obj(["a": json.JsonValue.Int(2), "b": json.JsonValue.Int(3)])) {
+	let callReq = match client.CallToolRequest("add", json.Value.Obj(["a": json.Value.Int(2), "b": json.Value.Int(3)])) {
 		.Ok(s) => s
 		.Err(_) => ""
 	}
@@ -190,7 +192,7 @@ examples/
 
 ## Performance Baselines
 
-Environment: isolated official **Lin 0.20.2** (`aarch64-macos`), registry `lin-community/json-schema 0.1.0` (+ `regex 0.1.1`), command:
+Historical baseline measured on isolated official **Lin 0.20.2** (`aarch64-macos`), registry `lin-community/json-schema 0.1.0` (+ `regex 0.1.1`), prior to `0.1.3` `std.json.{Value, ParseConfig}` migration and duplicate `Map.Has` + `Get` lookup removal:
 
 ```bash
 lin bench . --samples 5 --time 200ms
@@ -229,7 +231,7 @@ Tests cover the complete handshake and method flow, batch requests, notification
 - **stdio framing**: messages are line-delimited and must not contain raw CR/LF; a trailing unterminated line is only processed on EOF/Flush. Very small `maxMessageBytes` values may replace an error response with a fixed bounded fallback line.
 - **JSON Schema subset**: tool `inputSchema` validation inherits `lin-community/json-schema 0.1.0` Draft 2020-12 subset limitations (no remote `$ref` fetching, linear-time regex dialect, local `$ref` only unless registered by the schema itself).
 - **Protocol revisions**: only `2025-03-26` and `2025-06-18` are recognized; other requested versions negotiate to `2025-06-18`. JSON-RPC batch requests are supported for both revisions per task requirements even though `2025-06-18` removed batching.
-- **`--race` shared schema note**: the race stress test uses a schema without regex `pattern` keywords, avoiding the known Lin 0.20.2 `--race` false positive documented in workspace `LIN_ISSUES.md` #ISSUE-062.
+- **`--race` shared schema note**: the race stress test uses a schema without regex `pattern` keywords to avoid a historical shared-regex `--race` false positive on older Lin `0.20.2` builds.
 
 ## License
 
