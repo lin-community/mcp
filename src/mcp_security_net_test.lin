@@ -1,0 +1,324 @@
+//! Streamable HTTP Security Torture (DNS-rebinding Origin, Content-Type spoofing,
+//! `Mcp-Session-Id` validation, duplicate-header bypass defense, bounded body cap)
+//! and 8-coroutine concurrent `McpServer` + Streamable HTTP loopback `--race` stress suite.
+
+@file:When(BuildTarget.IS_TEST && BuildTarget.HAS_NET)
+
+import smart_http
+import std.json
+import std.net
+import std.testing
+import std.time
+
+const NET_SEC_INIT: String = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"sec-http","version":"1.0"}}}"#
+const NET_SEC_NOTIF: String = #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+const NET_SEC_PING: String = #"{"jsonrpc":"2.0","id":5,"method":"ping"}"#
+
+fun MakeSecHttpReq(
+	origin: String,
+	sessionId: String,
+	contentType: String,
+	accept: String,
+	body: String,
+) -> HttpRequest {
+	let h: Map[String, String] = [:]
+	if origin.Len() > 0 {
+		h.Set("Origin", origin)
+	}
+	if sessionId.Len() > 0 {
+		h.Set("Mcp-Session-Id", sessionId)
+	}
+	if contentType.Len() > 0 {
+		h.Set("Content-Type", contentType)
+	}
+	if accept.Len() > 0 {
+		h.Set("Accept", accept)
+	}
+	HttpRequest{
+		method: "POST"
+		path: "/mcp"
+		headers: h
+		body: body
+	}
+}
+
+@Test
+fun TestStreamableHttpSecurityOriginSessionIdAndContentType(t: ^testing.Test) {
+	// 1. IsValidSessionId matrix (MCP spec: 1..128 visible ASCII 0x21..0x7E)
+	t.Assert(IsValidSessionId("sess-0195f1a2-7b8c-7d9e-8f01-23456789abcd"))
+	t.Assert(IsValidSessionId("abc_123.~!"))
+	t.Assert(!IsValidSessionId(""), "empty session id rejected")
+	t.Assert(!IsValidSessionId("bad space"), "space in session id rejected")
+	t.Assert(!IsValidSessionId("bad\ttab"), "tab in session id rejected")
+	t.Assert(!IsValidSessionId("bad\r\nX-Inject: 1"), "CRLF in session id rejected")
+	let nulSid: List[U8] = [b'a', 0u8, b'b']
+	t.Assert(!IsValidSessionId(String.FromBytes(nulSid.AsSlice())), "NUL in session id rejected")
+	let nonAsciiSid: List[U8] = [b'a', 0xC3u8, 0xA9u8]
+	t.Assert(!IsValidSessionId(String.FromBytes(nonAsciiSid.AsSlice())), "non-ASCII in session id rejected")
+	var overSid = ""
+	var k: I64 = 0
+	for k < 129 {
+		overSid = overSid + "a"
+		k += 1
+	}
+	t.Assert(!IsValidSessionId(overSid), ">128 byte session id rejected")
+
+	// 2. Origin port / IPv6 / DNS-rebinding torture
+	t.Assert(IsLoopbackOrigin("http://localhost:8080"))
+	t.Assert(IsLoopbackOrigin("http://127.0.0.1:65535"))
+	t.Assert(IsLoopbackOrigin("https://[::1]:443"))
+	t.Assert(!IsLoopbackOrigin("http://localhost:0"), "port 0 rejected")
+	t.Assert(!IsLoopbackOrigin("http://localhost:99999"), "port > 65535 rejected")
+	t.Assert(!IsLoopbackOrigin("https://[::1]:99999"), "IPv6 port > 65535 rejected")
+	t.Assert(!IsLoopbackOrigin("http://[::1@evil]:8080"), "invalid IPv6 chars rejected")
+	t.Assert(!IsLoopbackOrigin("http://localhost.attacker.com"), "subdomain spoof rejected")
+	t.Assert(!IsLoopbackOrigin("http://127.0.0.1@evil.com"), "userinfo spoof rejected")
+
+	// 3. Content-Type media-type spoofing rejected with 415
+	let srv = McpServer.New(Implementation{ name: "sec-http"; version: "0.1.4" }, McpLimits.Default())
+	t.Assert(srv.HandleMessage(NET_SEC_INIT).IsSome())
+	t.Assert(srv.HandleMessage(NET_SEC_NOTIF).IsNone())
+
+	let stateless = HttpAdapter.New()
+	t.Equal(
+		stateless.Handle(srv, MakeSecHttpReq("http://localhost:3000", "", "application/json-evil", "", NET_SEC_PING)).status,
+		415,
+	)
+	t.Equal(
+		stateless.Handle(srv, MakeSecHttpReq("http://localhost:3000", "", "application/jsonl", "", NET_SEC_PING)).status,
+		415,
+	)
+	t.Equal(
+		stateless.Handle(
+			srv,
+			MakeSecHttpReq("http://localhost:3000", "", "application/json ; charset=utf-8", "", NET_SEC_PING),
+		).status,
+		200,
+	)
+
+	// 4. Stateless adapter still rejects malformed Mcp-Session-Id with 400
+	t.Equal(
+		stateless.Handle(srv, MakeSecHttpReq("http://localhost:3000", "bad id", "application/json", "", NET_SEC_PING)).status,
+		400,
+	)
+	t.Equal(
+		stateless.Handle(
+			srv,
+			MakeSecHttpReq("http://localhost:3000", "valid-sid-1", "application/json", "", NET_SEC_PING),
+		).status,
+		200,
+	)
+
+	// 5. Session-enforced adapter (`WithSessionId`):
+	//    invalid config rejected, missing sid -> 400, wrong sid -> 404, valid sid -> 200 + echoed header!
+	match stateless.WithSessionId("bad sid") {
+		.Ok(_) => t.Fail("WithSessionId must reject whitespace")
+		.Err(e) => t.Equal(e.kind.ToString(), "InvalidConfig")
+	}
+	let stateful = t.AssertOk(stateless.WithSessionId("sess-prod-2026"))
+	t.Equal(
+		stateful.Handle(srv, MakeSecHttpReq("http://localhost:3000", "", "application/json", "", NET_SEC_PING)).status,
+		400,
+	)
+	t.Equal(
+		stateful.Handle(
+			srv,
+			MakeSecHttpReq("http://localhost:3000", "sess-wrong-9999", "application/json", "", NET_SEC_PING),
+		).status,
+		404,
+	)
+	let okResp = stateful.Handle(
+		srv,
+		MakeSecHttpReq("http://localhost:3000", "sess-prod-2026", "application/json", "", NET_SEC_PING),
+	)
+	t.Equal(okResp.status, 200)
+	t.Equal(okResp.headers.GetOr("Mcp-Session-Id", ""), "sess-prod-2026")
+}
+
+@Test
+fun TestSmartHttpDuplicateOriginAndSessionIdBypassBlocked(t: ^testing.Test) {
+	// Verifies SmartCtxToMcpRequest lowercases header keys so mixed-case duplicate
+	// Origin / Mcp-Session-Id headers CANNOT bypass validation!
+	let srv = McpServer.New(Implementation{ name: "dup-hdr-sec"; version: "0.1.4" }, McpLimits.Default())
+	t.Assert(srv.HandleMessage(NET_SEC_INIT).IsSome())
+	t.Assert(srv.HandleMessage(NET_SEC_NOTIF).IsNone())
+
+	let adapter = t.AssertOk(SmartMcpHttpAdapter.New(srv).WithSessionId("sess-strict-1"))
+	var httpSrv = t.AssertOk(adapter.ListenAndStart("127.0.0.1", 0u16))
+	let port = httpSrv.BoundPort()
+
+	var cli = McpConnectLoopback(t, port)
+
+	// Mixed-case duplicate Origin headers: Origin (loopback) + origin (attacker) -> MUST be 403!
+	let dupOriginReq = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://localhost:3000\r\norigin: https://evil.example\r\nMcp-Session-Id: sess-strict-1\r\nContent-Type: application/json\r\nContent-Length: " +
+		NET_SEC_PING.Len().ToString() + "\r\n\r\n" + NET_SEC_PING
+	_ = t.AssertOk(McpWriteAllTcp(var cli, dupOriginReq.Bytes()))
+	let r1 = t.AssertOk(McpReadUntilContains(var cli, "Forbidden origin", 4096))
+	t.Assert(r1.Contains("HTTP/1.1 403 Forbidden"))
+
+	// Mixed-case duplicate Mcp-Session-Id headers -> MUST be 400!
+	let dupSidReq = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://localhost:3000\r\nMcp-Session-Id: sess-strict-1\r\nmcp-session-id: sess-strict-1\r\nContent-Type: application/json\r\nContent-Length: " +
+		NET_SEC_PING.Len().ToString() + "\r\n\r\n" + NET_SEC_PING
+	_ = t.AssertOk(McpWriteAllTcp(var cli, dupSidReq.Bytes()))
+	let r2 = t.AssertOk(McpReadUntilContains(var cli, "Invalid Mcp-Session-Id", 4096))
+	t.Assert(r2.Contains("HTTP/1.1 400 Bad Request"))
+
+	// Clean valid request on same keep-alive socket -> 200 OK with echoed Mcp-Session-Id!
+	let okReq = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://localhost:3000\r\nMcp-Session-Id: sess-strict-1\r\nContent-Type: application/json\r\nContent-Length: " +
+		NET_SEC_PING.Len().ToString() + "\r\n\r\n" + NET_SEC_PING
+	_ = t.AssertOk(McpWriteAllTcp(var cli, okReq.Bytes()))
+	let r3 = t.AssertOk(McpReadUntilContains(var cli, #""result":{}"#, 4096))
+	t.Assert(r3.Contains("HTTP/1.1 200 OK"))
+	t.Assert(r3.Contains("Mcp-Session-Id: sess-strict-1"))
+
+	cli.Close()
+	httpSrv.Shutdown()
+}
+
+@When(BuildTarget.HAS_THREADS)
+@Test
+fun Test8CoroutineConcurrentMcpServerAndStreamableHttpLoopbackRace(t: ^testing.Test) {
+	let mcpSrv = MakeSmartMcpTestServer(t, 65_536)
+	t.Assert(mcpSrv.HandleMessage(NET_SEC_INIT).IsSome())
+	t.Assert(mcpSrv.HandleMessage(NET_SEC_NOTIF).IsNone())
+
+	let sid = "sess-race-8w"
+	let adapter = t.AssertOk(SmartMcpHttpAdapter.New(mcpSrv).WithSessionId(sid))
+	var httpSrv = t.AssertOk(adapter.ListenAndStart("127.0.0.1", 0u16))
+	let port = httpSrv.BoundPort()
+
+	let workers: I64 = 8
+	let doneCh = Channel[Bool].New(workers)
+	var w: I64 = 0
+	for w < workers {
+		let wid = w
+		_ = spawn {
+			let addr = match net.SocketAddr.Parse("127.0.0.1:" + port.ToString()) {
+				.Some(a) => a
+				.None => {
+					_ = doneCh.TrySend(false)
+					return
+				}
+			}
+			var cli = match net.TcpStream.Connect(addr) {
+				.Ok(c) => c
+				.Err(_) => {
+					_ = doneCh.TrySend(false)
+					return
+				}
+			}
+			var ok = true
+			var k: I64 = 0
+			for k < 5 {
+				let val = wid * 100 + k
+				if k == 2 {
+					// Notification -> 202 Accepted with empty body
+					let nBody = #"{"jsonrpc":"2.0","method":"notifications/progress"}"#
+					let wire = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://127.0.0.1:8080\r\nMcp-Session-Id: " +
+						sid + "\r\nContent-Type: application/json\r\nContent-Length: " +
+						nBody.Len().ToString() + "\r\n\r\n" + nBody
+					match McpWriteAllTcp(var cli, wire.Bytes()) {
+						.Ok(_) => {}
+						.Err(_) => {
+							ok = false
+							break
+						}
+					}
+					match McpReadUntilContains(var cli, "202 Accepted", 4096) {
+						.Ok(resp) => {
+							if !resp.Contains("202 Accepted") || !resp.Contains("Mcp-Session-Id: " + sid) {
+								ok = false
+								break
+							}
+						}
+						.Err(_) => {
+							ok = false
+							break
+						}
+					}
+				} else if k == 3 {
+					// Schema-invalid tool call -> 200 OK with JSON-RPC -32602
+					let badBody = #"{"jsonrpc":"2.0","id":"bad-"# + val.ToString() +
+						#"","method":"tools/call","params":{"name":"inc","arguments":{"x":"not-int"}}}"#
+					let wire = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://localhost:3000\r\nMcp-Session-Id: " +
+						sid + "\r\nContent-Type: application/json\r\nContent-Length: " +
+						badBody.Len().ToString() + "\r\n\r\n" + badBody
+					match McpWriteAllTcp(var cli, wire.Bytes()) {
+						.Ok(_) => {}
+						.Err(_) => {
+							ok = false
+							break
+						}
+					}
+					match McpReadUntilContains(var cli, "-32602", 4096) {
+						.Ok(resp) => {
+							if !resp.Contains("-32602") || !resp.Contains("bad-" + val.ToString()) {
+								ok = false
+								break
+							}
+						}
+						.Err(_) => {
+							ok = false
+							break
+						}
+					}
+				} else {
+					// Valid tool call: even workers use JSON, odd workers use SSE!
+					let acceptHdr = if wid % 2 == 1 {
+						"Accept: text/event-stream\r\n"
+					} else {
+						"Accept: application/json\r\n"
+					}
+					let body = #"{"jsonrpc":"2.0","id":"# + (val + 1000).ToString() +
+						#","method":"tools/call","params":{"name":"inc","arguments":{"x":"# +
+						val.ToString() + "}}}"
+					let wire = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://localhost:3000\r\n" +
+						acceptHdr + "Mcp-Session-Id: " + sid +
+						"\r\nContent-Type: application/json\r\nContent-Length: " +
+						body.Len().ToString() + "\r\n\r\n" + body
+					match McpWriteAllTcp(var cli, wire.Bytes()) {
+						.Ok(_) => {}
+						.Err(_) => {
+							ok = false
+							break
+						}
+					}
+					let want = #""text":""# + (val + 1).ToString() + "\""
+					match McpReadUntilContains(var cli, want, 4096) {
+						.Ok(resp) => {
+							if !resp.Contains("HTTP/1.1 200 OK") || !resp.Contains(want) ||
+									!resp.Contains("Mcp-Session-Id: " + sid) {
+								ok = false
+								break
+							}
+							if wid % 2 == 1 && !resp.Contains("event: message") {
+								ok = false
+								break
+							}
+						}
+						.Err(_) => {
+							ok = false
+							break
+						}
+					}
+				}
+				k += 1
+			}
+			cli.Close()
+			_ = doneCh.TrySend(ok)
+		}
+		w += 1
+	}
+
+	var done: I64 = 0
+	for done < workers {
+		match doneCh.RecvTimeoutMs(8_000) {
+			.Ok(ok) => t.Assert(ok, "8-coroutine concurrent MCP Streamable HTTP worker failed")
+			_ => t.Fail("8-coroutine concurrent MCP Streamable HTTP worker timed out")
+		}
+		done += 1
+	}
+
+	httpSrv.Shutdown()
+	t.Assert(httpSrv.PoolStats().reused >= 4)
+}

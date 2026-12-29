@@ -37,19 +37,69 @@ pub struct HttpAdapterOptions {
 	pub exposeInternalErrors: Bool = false
 }
 
-fun IsAllDigits(s: String) -> Bool {
-	if s.Len() == 0 {
+fun IsValidPort(s: String) -> Bool {
+	if s.Len() == 0 || s.Len() > 5 {
 		return false
 	}
+	var v: I64 = 0
 	var i: I64 = 0
 	for i < s.Len() {
 		let b = s.ByteAt(i)
 		if b < b'0' || b > b'9' {
 			return false
 		}
+		v = v * 10 + (b - b'0') as I64
+		i += 1
+	}
+	v >= 1 && v <= 65_535
+}
+
+fun IsValidIpv6Chars(s: Slice[U8]) -> Bool {
+	if s.Len() == 0 || s.Len() > 64 {
+		return false
+	}
+	var i: I64 = 0
+	for i < s.Len() {
+		let b = s[i]
+		let ok = (b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'f') || (b >= b'A' && b <= b'F') ||
+			b == b':' || b == b'.'
+		if !ok {
+			return false
+		}
 		i += 1
 	}
 	true
+}
+
+/// Validates an MCP Streamable HTTP `Mcp-Session-Id` header value per MCP specification:
+/// non-empty, `<= 128` bytes, and containing ONLY visible ASCII characters (`0x21..=0x7E`).
+pub fun IsValidSessionId(id: String) -> Bool {
+	let n = id.Len()
+	if n < 1 || n > 128 {
+		return false
+	}
+	var i: I64 = 0
+	for i < n {
+		let b = id.ByteAt(i)
+		if b < 0x21u8 || b > 0x7Eu8 {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+fun ConstantTimeEqualStr(a: String, b: String) -> Bool {
+	if a.Len() != b.Len() {
+		return false
+	}
+	var diff: U8 = 0u8
+	var i: I64 = 0
+	for i < a.Len() {
+		diff = diff | (a.ByteAt(i) ^ b.ByteAt(i))
+		i += 1
+	}
+	diff == 0u8
 }
 
 fun IsValidHostChars(host: String) -> Bool {
@@ -106,7 +156,7 @@ pub fun ParseOriginHost(origin: String) -> ?String {
 			}
 			j += 1
 		}
-		if close < 0 {
+		if close <= 1 || !IsValidIpv6Chars(rb[1..close]) {
 			return .None
 		}
 		let hostPart = String.FromBytes(rb[0..close + 1])
@@ -115,7 +165,7 @@ pub fun ParseOriginHost(origin: String) -> ?String {
 				return .None
 			}
 			let portPart = String.FromBytes(rb[close + 2..rest.Len()])
-			if !IsAllDigits(portPart) || portPart.Len() > 5 {
+			if !IsValidPort(portPart) {
 				return .None
 			}
 		}
@@ -140,7 +190,7 @@ pub fun ParseOriginHost(origin: String) -> ?String {
 			if !IsValidHostChars(hostPart) {
 				return .None
 			}
-			if !IsAllDigits(portPart) || portPart.Len() > 5 {
+			if !IsValidPort(portPart) {
 				return .None
 			}
 			.Some(AsciiLowerStr(hostPart))
@@ -204,14 +254,23 @@ pub fun NormalizePath(path: String) -> String {
 	String.FromBytes(part)
 }
 
-fun HeaderValueStartsWithCI(headers: Map[String, String], name: String, prefix: String) -> Bool {
-	match McpHeaderGetCI(headers, name) {
+fun IsJsonContentType(headers: Map[String, String]) -> Bool {
+	match McpHeaderGetCI(headers, "Content-Type") {
 		.Some(v) => {
 			var i: I64 = 0
 			for i < v.Len() && (v.ByteAt(i) == b' ' || v.ByteAt(i) == b'\t') {
 				i += 1
 			}
-			AsciiStartsWithCI(SuffixBytesStr(v, i), prefix)
+			let trimmed = SuffixBytesStr(v, i)
+			if !AsciiStartsWithCI(trimmed, "application/json") {
+				return false
+			}
+			let rem = SuffixBytesStr(trimmed, 16)
+			var j: I64 = 0
+			for j < rem.Len() && (rem.ByteAt(j) == b' ' || rem.ByteAt(j) == b'\t') {
+				j += 1
+			}
+			j == rem.Len() || rem.ByteAt(j) == b';'
 		}
 		.None => false
 	}
@@ -287,20 +346,34 @@ fun StatusTextForCode(status: I64) -> String {
 	"OK"
 }
 
-/// Streamable HTTP / SSE adapter bound to an endpoint path and origin policy.
+/// Streamable HTTP / SSE adapter bound to an endpoint path, origin policy, and optional session ID.
 pub struct HttpAdapter {
 	options: HttpAdapterOptions
+	expectedSessionId: String = ""
 }
 
 def HttpAdapter {
 	/// Creates an adapter serving `/mcp` with loopback-only Origin defaults.
 	pub fun New() -> HttpAdapter {
-		HttpAdapter{ options: HttpAdapterOptions{} }
+		HttpAdapter{ options: HttpAdapterOptions{}; expectedSessionId: "" }
 	}
 
 	/// Creates an adapter with custom endpoint path, origin whitelist, and error policy.
 	pub fun NewWith(options: HttpAdapterOptions) -> HttpAdapter {
-		HttpAdapter{ options: options }
+		HttpAdapter{ options: options; expectedSessionId: "" }
+	}
+
+	/// Returns a copy enforcing and echoing the validated `Mcp-Session-Id` header.
+	pub fun WithSessionId(self, sessionId: String) -> HttpAdapter ! McpError {
+		if !IsValidSessionId(sessionId) {
+			return .Err(McpError.New(.InvalidConfig, "Mcp-Session-Id must be 1..128 visible ASCII bytes"))
+		}
+		.Ok(HttpAdapter{ options: self.options; expectedSessionId: sessionId })
+	}
+
+	/// Returns the configured expected `Mcp-Session-Id` (empty when stateless).
+	pub fun SessionId(self) -> String {
+		self.expectedSessionId
 	}
 
 	/// Returns the adapter options.
@@ -336,7 +409,34 @@ def HttpAdapter {
 		if NormalizePath(req.path) != NormalizePath(opts.endpointPath) {
 			return HttpErrorResponse(404, McpError.New(.InvalidRequest, "Not found"), opts.exposeInternalErrors)
 		}
-		if !HeaderValueStartsWithCI(req.headers, "Content-Type", "application/json") {
+		match McpHeaderGetCI(req.headers, "Mcp-Session-Id") {
+			.Some(sid) => {
+				if !IsValidSessionId(sid) {
+					return HttpErrorResponse(
+						400,
+						McpError.New(.InvalidRequest, "Invalid Mcp-Session-Id header"),
+						opts.exposeInternalErrors,
+					)
+				}
+				if self.expectedSessionId.Len() > 0 && !ConstantTimeEqualStr(sid, self.expectedSessionId) {
+					return HttpErrorResponse(
+						404,
+						McpError.New(.InvalidRequest, "Unknown Mcp-Session-Id"),
+						opts.exposeInternalErrors,
+					)
+				}
+			}
+			.None => {
+				if self.expectedSessionId.Len() > 0 && server.State() == .Ready {
+					return HttpErrorResponse(
+						400,
+						McpError.New(.InvalidRequest, "Missing Mcp-Session-Id header"),
+						opts.exposeInternalErrors,
+					)
+				}
+			}
+		}
+		if !IsJsonContentType(req.headers) {
 			return HttpErrorResponse(
 				415,
 				McpError.New(.InvalidRequest, "Content-Type must be application/json"),
@@ -359,6 +459,9 @@ def HttpAdapter {
 			.None => {
 				let headers: Map[String, String] = [:]
 				headers.Set("Content-Type", "application/json; charset=utf-8")
+				if self.expectedSessionId.Len() > 0 {
+					headers.Set("Mcp-Session-Id", self.expectedSessionId)
+				}
 				HttpResponse{ status: 202; headers: headers; body: "" }
 			}
 			.Some(reply) => {
@@ -366,6 +469,9 @@ def HttpAdapter {
 				let wantsSse = AsciiContainsCI(accept, "text/event-stream") &&
 					!AsciiContainsCI(accept, "application/json")
 				let headers: Map[String, String] = [:]
+				if self.expectedSessionId.Len() > 0 {
+					headers.Set("Mcp-Session-Id", self.expectedSessionId)
+				}
 				if wantsSse {
 					headers.Set("Content-Type", "text/event-stream; charset=utf-8")
 					headers.Set("Cache-Control", "no-cache")

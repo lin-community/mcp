@@ -33,17 +33,14 @@ pub fun SmartCtxToMcpRequest(ctx: smart_http.RequestCtx) -> HttpRequest {
 	var i: I64 = 0
 	for i < hdrs.Len() {
 		let h = hdrs[i]
-		match McpHeaderGetCI(headers, h.name) {
+		let lowerName = AsciiLowerStr(h.name)
+		match headers.Get(lowerName) {
 			.Some(existing) => {
-				let sep = if AsciiEqCIStr(h.name, "cookie") {
-					"; "
-				} else {
-					", "
-				}
-				headers.Set(h.name, existing + sep + h.value)
+				let sep = if lowerName == "cookie" { "; " } else { ", " }
+				headers.Set(lowerName, existing + sep + h.value)
 			}
 			.None => {
-				headers.Set(h.name, h.value)
+				headers.Set(lowerName, h.value)
 			}
 		}
 		i += 1
@@ -103,6 +100,14 @@ def SmartMcpHttpAdapter {
 		var next = self
 		next.cfg = cfg
 		next
+	}
+
+	/// Returns a copy enforcing and echoing the validated `Mcp-Session-Id` header.
+	pub fun WithSessionId(self, sessionId: String) -> SmartMcpHttpAdapter ! McpError {
+		let nextAdapter = try self.adapter.WithSessionId(sessionId)
+		var next = self
+		next.adapter = nextAdapter
+		.Ok(next)
 	}
 
 	/// Returns the active `smart_http.HttpServerConfig`.

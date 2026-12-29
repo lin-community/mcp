@@ -133,6 +133,7 @@ fun TestStress1000ToolCallsWithSchemaValidation(t: ^testing.Test) {
 	t.Equal(*counter, 1000, "handler must never run for schema-invalid arguments")
 }
 
+@When(BuildTarget.HAS_THREADS)
 fun StressConcurrentWorker(server: McpServer, worker: I64, iterations: I64) -> Bool {
 	var ok = true
 	var i: I64 = 0
@@ -207,6 +208,7 @@ fun StressConcurrentWorker(server: McpServer, worker: I64, iterations: I64) -> B
 	ok
 }
 
+@When(BuildTarget.HAS_THREADS)
 @Test
 fun TestStress4CoroutineConcurrentHandleMessageRace(t: ^testing.Test) {
 	let server = McpServer.New(Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, McpLimits.Default())

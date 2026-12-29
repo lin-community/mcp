@@ -187,6 +187,16 @@ pub fun ParseJsonRpcMessageValue(v: json.Value) -> RpcMessage {
 /// Parses a raw JSON-RPC document (single object or batch array) under `limits`.
 pub fun ParseDocument(raw: String, limits: McpLimits) -> RpcDocument ! McpError {
 	try ValidateMessageSize(raw, limits)
+	if !raw.IsValidUtf8() {
+		return .Err(McpError.New(.ParseError, "invalid UTF-8 in JSON-RPC message"))
+	}
+	var bi: I64 = 0
+	for bi < raw.Len() {
+		if raw.ByteAt(bi) == 0u8 {
+			return .Err(McpError.New(.ParseError, "NUL byte in JSON-RPC message"))
+		}
+		bi += 1
+	}
 	let opts = json.ParseConfig{ allowDuplicateKeys: false; maxDepth: 128 }
 	match json.ParseWith(raw, opts) {
 		.Ok(v) => {

@@ -2,6 +2,33 @@
 version = 1
 
 [[package]]
+name = "asn1"
+git = "https://github.com/lin-community/asn1.git"
+requested = "version:>=0.1.0"
+rev = "ba7c6657297072c83baa2d3c2de7c0dac88cc5c6"
+pkg = "lin-community/asn1"
+version = "0.1.3"
+registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
+name = "bytes"
+git = "https://github.com/lin-community/bytes.git"
+requested = "version:^0.3.6"
+rev = "d896b42a9a32ba5d89d87c6d13332b731f5aa4ea"
+pkg = "lin-community/bytes"
+version = "0.3.7"
+registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
+name = "gm"
+git = "https://github.com/lin-community/gm.git"
+requested = "version:>=0.3.0"
+rev = "e72d4b27ac9a2ad5370f7d7fa466d8191ade6743"
+pkg = "lin-community/gm"
+version = "0.3.1"
+registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
 name = "json_schema"
 git = "https://github.com/lin-community/json-schema.git"
 requested = "version:>=0.1.0"
@@ -12,6 +39,15 @@ registry = "https://linlang-dev.github.io/packages"
 deps = ["regex"]
 
 [[package]]
+name = "pqc"
+git = "https://github.com/lin-community/pqc.git"
+requested = "version:>=0.2.0"
+rev = "17c72902259f8dff350af85aa3b6e82251c8ba3f"
+pkg = "lin-community/pqc"
+version = "0.2.1"
+registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
 name = "regex"
 git = "https://github.com/lin-community/regex.git"
 requested = "version:>=0.1.1"
@@ -19,3 +55,42 @@ rev = "4b830ad00d0a04015ab16fda53874477dc34599c"
 pkg = "lin-community/regex"
 version = "0.1.1"
 registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
+name = "smart_http"
+git = "https://github.com/lin-community/smart-http.git"
+requested = "version:^0.1.0"
+rev = "ccf307d2905edfedf94c5d9867b02b8864f3423c"
+pkg = "lin-community/smart-http"
+version = "0.1.0"
+registry = "https://linlang-dev.github.io/packages"
+deps = ["bytes", "smart_socket", "tlcp", "tls"]
+
+[[package]]
+name = "smart_socket"
+git = "https://github.com/lin-community/smart-socket.git"
+requested = "version:^0.2.3"
+rev = "6ac4de65a685b1b3402694127d0c369088efec6f"
+pkg = "lin-community/smart-socket"
+version = "0.2.3"
+registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
+name = "tlcp"
+git = "https://github.com/lin-community/tlcp.git"
+requested = "version:^0.1.4"
+rev = "1abb37646e40914e90858759f7388f535dde9d74"
+pkg = "lin-community/tlcp"
+version = "0.1.4"
+registry = "https://linlang-dev.github.io/packages"
+deps = ["asn1", "gm"]
+
+[[package]]
+name = "tls"
+git = "https://github.com/lin-community/tls.git"
+requested = "version:^0.5.0"
+rev = "c0a974dad215aa685d5df1d3dcb84e4dc759ffcc"
+pkg = "lin-community/tls"
+version = "0.5.0"
+registry = "https://linlang-dev.github.io/packages"
+deps = ["pqc"]

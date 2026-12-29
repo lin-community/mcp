@@ -1,6 +1,6 @@
 [package]
 name = "mcp"
-version = "0.1.3"
+version = "0.1.4"
 entry = "src"
 lin = ">=0.22.0-rc.1"
 description = "Pure-Lin Model Context Protocol (MCP) SDK: Sans-IO JSON-RPC 2.0 core, McpServer/McpClient, stdio framing, Streamable HTTP/SSE, strict schema checks."
