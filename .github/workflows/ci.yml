@@ -21,6 +21,11 @@ jobs:
         os: [ubuntu-latest, windows-latest]
 
     steps:
+      - name: Configure git LF line endings (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v4
 
       - name: Install Lin (Unix)
@@ -36,6 +41,7 @@ jobs:
         shell: pwsh
         run: |
           $env:LIN_NO_MODIFY_PATH = "1"
+          $env:LIN_VERSION = "${{ env.LIN_VERSION }}"
           irm https://linlang-dev.github.io/lin/install.ps1 | iex
           "$HOME\.lin\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           Add-Content -Path $env:GITHUB_ENV -Value "LIN_HOME=$HOME\.lin"
@@ -49,8 +55,22 @@ jobs:
       - name: Format check
         run: lin fmt --check .
 
+      - name: Enforce <=600L per .lin file
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          fail=0
+          while IFS= read -r f; do
+            lines=$(wc -l < "$f")
+            if [ "$lines" -gt 600 ]; then
+              echo "ERROR: $f has $lines lines (max 600)" >&2
+              fail=1
+            fi
+          done < <(find . -type f -name '*.lin' -not -path './.lin/*')
+          exit "$fail"
+
       - name: Type check
-        run: lin check --deny-warnings .
+        run: lin check --deny-warnings --include-tests .
 
       - name: Run tests
         run: lin test --no-cache -v .

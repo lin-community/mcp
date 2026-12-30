@@ -238,40 +238,89 @@ pub fun IsOriginAllowed(origin: String, opts: HttpAdapterOptions) -> Bool {
 	false
 }
 
-/// Strips any `?query` portion from a request path.
+/// Strips any `?query` portion from a request path (zero-allocation when no `?`).
 pub fun NormalizePath(path: String) -> String {
-	var end = path.Len()
+	let bytes = path.Bytes()
+	let n = bytes.Len()
 	var i: I64 = 0
-	for i < path.Len() {
-		if path.ByteAt(i) == b'?' {
-			end = i
+	for i < n {
+		if bytes[i] == b'?' {
+			return path.Slice(0, i)
+		}
+		i += 1
+	}
+	path
+}
+
+@NoGC
+fun PathMatchesEndpoint(reqPath: String, endpointPath: String) -> Bool {
+	let rb = reqPath.Bytes()
+	let eb = endpointPath.Bytes()
+	var rn = rb.Len()
+	var i: I64 = 0
+	for i < rn {
+		if rb[i] == b'?' {
+			rn = i
 			break
 		}
 		i += 1
 	}
-	let bytes = path.Bytes()
-	let part = bytes[0..end]
-	String.FromBytes(part)
+	var en = eb.Len()
+	i = 0
+	for i < en {
+		if eb[i] == b'?' {
+			en = i
+			break
+		}
+		i += 1
+	}
+	if rn != en {
+		return false
+	}
+	i = 0
+	for i < rn {
+		if rb[i] != eb[i] {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+@NoGC
+fun IsJsonContentTypeValue(v: String) -> Bool {
+	let bytes = v.Bytes()
+	let n = bytes.Len()
+	var i: I64 = 0
+	for i < n && (bytes[i] == b' ' || bytes[i] == b'\t') {
+		i += 1
+	}
+	let prefix = b"application/json"
+	if i + 16 > n {
+		return false
+	}
+	var k: I64 = 0
+	for k < 16 {
+		var ca = bytes[i + k]
+		let cb = prefix[k]
+		if ca >= b'A' && ca <= b'Z' {
+			ca += 32u8
+		}
+		if ca != cb {
+			return false
+		}
+		k += 1
+	}
+	var j = i + 16
+	for j < n && (bytes[j] == b' ' || bytes[j] == b'\t') {
+		j += 1
+	}
+	j == n || bytes[j] == b';'
 }
 
 fun IsJsonContentType(headers: Map[String, String]) -> Bool {
 	match McpHeaderGetCI(headers, "Content-Type") {
-		.Some(v) => {
-			var i: I64 = 0
-			for i < v.Len() && (v.ByteAt(i) == b' ' || v.ByteAt(i) == b'\t') {
-				i += 1
-			}
-			let trimmed = SuffixBytesStr(v, i)
-			if !AsciiStartsWithCI(trimmed, "application/json") {
-				return false
-			}
-			let rem = SuffixBytesStr(trimmed, 16)
-			var j: I64 = 0
-			for j < rem.Len() && (rem.ByteAt(j) == b' ' || rem.ByteAt(j) == b'\t') {
-				j += 1
-			}
-			j == rem.Len() || rem.ByteAt(j) == b';'
-		}
+		.Some(v) => IsJsonContentTypeValue(v)
 		.None => false
 	}
 }
@@ -296,6 +345,25 @@ pub fun FormatSseMessage(jsonText: String) -> String ! McpError {
 
 /// Formats a serialized JSON-RPC response (single or batch) as SSE event frames.
 pub fun FormatSseBody(responseJson: String) -> String {
+	let n = responseJson.Len()
+	var isBatch = false
+	var idx: I64 = 0
+	for idx < n {
+		let b = responseJson.ByteAt(idx)
+		if b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' {
+			idx += 1
+			continue
+		}
+		isBatch = b == b'['
+		break
+	}
+	if !isBatch {
+		let sb = StringBuilder.WithCapacity(24 + n)
+		sb.Append("event: message\ndata: ")
+		sb.Append(responseJson)
+		sb.Append("\n\n")
+		return sb.Build()
+	}
 	match json.Parse(responseJson) {
 		.Ok(.Arr(items)) => {
 			let sb = StringBuilder.WithCapacity(64 + items.Len() * 64)
@@ -406,7 +474,7 @@ def HttpAdapter {
 			r.headers.Set("Allow", "POST, OPTIONS")
 			return r
 		}
-		if NormalizePath(req.path) != NormalizePath(opts.endpointPath) {
+		if !PathMatchesEndpoint(req.path, opts.endpointPath) {
 			return HttpErrorResponse(404, McpError.New(.InvalidRequest, "Not found"), opts.exposeInternalErrors)
 		}
 		match McpHeaderGetCI(req.headers, "Mcp-Session-Id") {

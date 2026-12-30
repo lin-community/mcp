@@ -149,7 +149,45 @@ fun ToolResultToJson(res: ToolResult) -> json.Value {
 	json.Value.Obj(m)
 }
 
-fun DispatchToolCall(core: ^ServerCore, params: ?json.Value) -> json.Value ! McpError {
+fun EncodeToolResultJson(res: ToolResult) -> String {
+	let sb = StringBuilder.WithCapacity(48 + res.content.Len() * 48)
+	sb.Append(#"{"content":["#)
+	var i: I64 = 0
+	for i < res.content.Len() {
+		if i > 0 {
+			sb.AppendByte(b',')
+		}
+		let block = res.content[i]
+		let kind = if block.kind.Len() == 0 {
+			"text"
+		} else {
+			block.kind
+		}
+		sb.Append(#"{"type":""#)
+		AppendJsonEscapedStr(sb, kind)
+		sb.Append(#"","text":""#)
+		AppendJsonEscapedStr(sb, block.text)
+		sb.Append(#""}"#)
+		i += 1
+	}
+	sb.Append(#"],"isError":"#)
+	if res.isError {
+		sb.Append("true")
+	} else {
+		sb.Append("false")
+	}
+	match res.structuredContent {
+		.Some(sc) => {
+			sb.Append(#","structuredContent":"#)
+			sb.Append(sc.Stringify())
+		}
+		.None => {}
+	}
+	sb.AppendByte(b'}')
+	sb.Build()
+}
+
+fun DispatchToolCallResult(core: ^ServerCore, params: ?json.Value) -> ToolResult ! McpError {
 	let pm = try RequireObjectParams(params)
 	let name = try RequireStringParam(pm, "name")
 	let idx = FindToolIndex(core, name)
@@ -158,8 +196,10 @@ fun DispatchToolCall(core: ^ServerCore, params: ?json.Value) -> json.Value ! Mcp
 	}
 	let args = match pm.Get("arguments") {
 		.None => json.Value.Obj([:])
-		.Some(.Obj(_)) => pm.GetOr("arguments", json.Value.Obj([:]))
-		_ => return .Err(McpError.New(.InvalidParams, "arguments must be an object"))
+		.Some(v) => match v {
+			.Obj(_) => v
+			_ => return .Err(McpError.New(.InvalidParams, "arguments must be an object"))
+		}
 	}
 	let entry = (*core).tools[idx]
 	let validation = match json_schema.Validate(entry.compiled, args) {
@@ -172,14 +212,35 @@ fun DispatchToolCall(core: ^ServerCore, params: ?json.Value) -> json.Value ! Mcp
 	let handler = entry.handler
 	let recovered = recover { handler(args) }
 	match recovered {
-		.Ok(inner) => {
-			match inner {
-				.Ok(res) => .Ok(ToolResultToJson(res))
-				.Err(e) => .Err(e)
-			}
-		}
+		.Ok(inner) => inner
 		.Err(panicMsg) => .Err(McpError.WithDetail(.InternalError, "tool handler panicked", panicMsg))
 	}
+}
+
+fun DispatchToolCall(core: ^ServerCore, params: ?json.Value) -> json.Value ! McpError {
+	let res = try DispatchToolCallResult(core, params)
+	.Ok(ToolResultToJson(res))
+}
+
+fun GetCachedToolsListJson(core: ^ServerCore) -> String {
+	if (*core).toolsListCache.Len() == 0 {
+		(*core).toolsListCache = BuildToolsList(core).Stringify()
+	}
+	(*core).toolsListCache
+}
+
+fun GetCachedResourcesListJson(core: ^ServerCore) -> String {
+	if (*core).resourcesListCache.Len() == 0 {
+		(*core).resourcesListCache = BuildResourcesList(core).Stringify()
+	}
+	(*core).resourcesListCache
+}
+
+fun GetCachedPromptsListJson(core: ^ServerCore) -> String {
+	if (*core).promptsListCache.Len() == 0 {
+		(*core).promptsListCache = BuildPromptsList(core).Stringify()
+	}
+	(*core).promptsListCache
 }
 
 fun BuildResourcesList(core: ^ServerCore) -> json.Value {
@@ -360,6 +421,37 @@ pub fun DispatchRequest(core: ^ServerCore, msg: RpcMessage) -> json.Value ! McpE
 		return DispatchPromptGet(core, msg.params)
 	}
 	.Err(McpError.New(.MethodNotFound, "Method not found"))
+}
+
+/// Fast-path raw JSON dispatch avoiding intermediate `json.Value` AST allocation for hot methods.
+fun DispatchRequestRaw(core: ^ServerCore, msg: RpcMessage) -> String ! McpError {
+	let method = msg.method
+	if method == "ping" {
+		_ = try RequireObjectParams(msg.params)
+		return .Ok("{}")
+	}
+	if method == "tools/call" {
+		try RequireReady(core)
+		let res = try DispatchToolCallResult(core, msg.params)
+		return .Ok(EncodeToolResultJson(res))
+	}
+	if method == "tools/list" {
+		try RequireReady(core)
+		_ = try RequireObjectParams(msg.params)
+		return .Ok(GetCachedToolsListJson(core))
+	}
+	if method == "resources/list" {
+		try RequireReady(core)
+		_ = try RequireObjectParams(msg.params)
+		return .Ok(GetCachedResourcesListJson(core))
+	}
+	if method == "prompts/list" {
+		try RequireReady(core)
+		_ = try RequireObjectParams(msg.params)
+		return .Ok(GetCachedPromptsListJson(core))
+	}
+	let val = try DispatchRequest(core, msg)
+	.Ok(val.Stringify())
 }
 
 /// Applies state transitions for MCP notifications (never produces a reply).

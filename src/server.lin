@@ -26,8 +26,14 @@ def SessionState: ToString {
 struct ServerCore {
 	opts: ServerOptions
 	tools: List[ToolEntry]
+	toolIndex: Map[String, I64]
 	resources: List[ResourceEntry]
+	resourceIndex: Map[String, I64]
 	prompts: List[PromptEntry]
+	promptIndex: Map[String, I64]
+	toolsListCache: String
+	resourcesListCache: String
+	promptsListCache: String
 	state: SessionState
 }
 
@@ -45,47 +51,38 @@ fun MakeServer(opts: ServerOptions) -> McpServer {
 	let core = box ServerCore{
 		opts: opts
 		tools: []
+		toolIndex: [:]
 		resources: []
+		resourceIndex: [:]
 		prompts: []
+		promptIndex: [:]
+		toolsListCache: ""
+		resourcesListCache: ""
+		promptsListCache: ""
 		state: .Uninitialized
 	}
 	McpServer{ core: core; lock: McpLock.New() }
 }
 
 fun FindToolIndex(core: ^ServerCore, name: String) -> I64 {
-	let tools = (*core).tools
-	var i: I64 = 0
-	for i < tools.Len() {
-		if tools[i].spec.name == name {
-			return i
-		}
-		i += 1
+	match (*core).toolIndex.Get(name) {
+		.Some(idx) => idx
+		.None => -1
 	}
-	-1
 }
 
 fun FindResourceIndex(core: ^ServerCore, uri: String) -> I64 {
-	let resources = (*core).resources
-	var i: I64 = 0
-	for i < resources.Len() {
-		if resources[i].spec.uri == uri {
-			return i
-		}
-		i += 1
+	match (*core).resourceIndex.Get(uri) {
+		.Some(idx) => idx
+		.None => -1
 	}
-	-1
 }
 
 fun FindPromptIndex(core: ^ServerCore, name: String) -> I64 {
-	let prompts = (*core).prompts
-	var i: I64 = 0
-	for i < prompts.Len() {
-		if prompts[i].spec.name == name {
-			return i
-		}
-		i += 1
+	match (*core).promptIndex.Get(name) {
+		.Some(idx) => idx
+		.None => -1
 	}
-	-1
 }
 
 fun IsValidResourceUri(uri: String) -> Bool {
@@ -247,12 +244,15 @@ fun RegisterToolUnlocked(core: ^ServerCore, spec: ToolDef, handler: ToolHandler)
 		.Ok(c) => c
 		.Err(e) => return .Err(McpError.WithDetail(.InvalidConfig, "invalid inputSchema for tool " + spec.name, e.ToString()))
 	}
+	let idx = (*core).tools.Len()
 	(*core).tools.Push(ToolEntry{
 		spec: spec
 		handler: handler
 		compiled: compiled
 		schemaValue: schemaValue
 	})
+	(*core).toolIndex.Set(spec.name, idx)
+	(*core).toolsListCache = ""
 	.Ok(.())
 }
 
@@ -269,7 +269,10 @@ fun RegisterResourceUnlocked(core: ^ServerCore, spec: ResourceDef, handler: Reso
 	if (*core).resources.Len() >= (*core).opts.limits.maxResources {
 		return .Err(McpError.New(.LimitExceeded, "maxResources exceeded"))
 	}
+	let idx = (*core).resources.Len()
 	(*core).resources.Push(ResourceEntry{ spec: spec; handler: handler })
+	(*core).resourceIndex.Set(spec.uri, idx)
+	(*core).resourcesListCache = ""
 	.Ok(.())
 }
 
@@ -289,56 +292,57 @@ fun RegisterPromptUnlocked(core: ^ServerCore, spec: PromptDef, handler: PromptHa
 			return .Err(McpError.New(.InvalidParams, "prompt argument name must be 1..128 chars of [A-Za-z0-9_.-]"))
 		}
 		if seen.Has(arg.name) {
-			return .Err(McpError.New(.InvalidParams, "duplicate prompt argument: " + arg.name))
+			return .Err(McpError.New(.AlreadyExists, "duplicate prompt argument: " + arg.name))
 		}
 		seen.Add(arg.name)
 	}
+	let idx = (*core).prompts.Len()
 	(*core).prompts.Push(PromptEntry{ spec: spec; handler: handler })
+	(*core).promptIndex.Set(spec.name, idx)
+	(*core).promptsListCache = ""
 	.Ok(.())
+}
+
+fun HandleOneMessageUnlocked(core: ^ServerCore, msg: RpcMessage, exposeInternal: Bool) -> ?String {
+	if !msg.valid {
+		return .Some(EncodeErrorResponse(.None, McpError.New(.InvalidRequest, msg.reason), exposeInternal))
+	}
+	if msg.isResponse {
+		return .Some(EncodeErrorResponse(.None, McpError.New(.InvalidRequest, "server received a client response"), exposeInternal))
+	}
+	if msg.hasId {
+		let id = match msg.id {
+			.Some(v) => v
+			.None => JsonRpcId.Null
+		}
+		return match DispatchRequestRaw(core, msg) {
+			.Ok(rawResult) => .Some(EncodeResultResponseRaw(id, rawResult))
+			.Err(err) => .Some(EncodeErrorResponse(.Some(id), err, exposeInternal))
+		}
+	}
+	HandleNotification(core, msg.method, msg.params)
+	.None
 }
 
 fun HandleMessageUnlocked(core: ^ServerCore, raw: String) -> ?String ! McpError {
 	let opts = (*core).opts
 	let doc = try ParseDocument(raw, opts.limits)
-	let responses: List[String] = []
-	for msg in doc.messages {
-		if !msg.valid {
-			responses.Push(EncodeErrorResponse(.None, McpError.New(.InvalidRequest, msg.reason), opts.exposeInternalErrors))
-			continue
-		}
-		if msg.isResponse {
-			responses.Push(EncodeErrorResponse(
-				.None,
-				McpError.New(.InvalidRequest, "server received a client response"),
-				opts.exposeInternalErrors,
-			))
-			continue
-		}
-		if msg.hasId {
-			let id = match msg.id {
-				.Some(v) => v
-				.None => JsonRpcId.Null
-			}
-			match DispatchRequest(core, msg) {
-				.Ok(result) => {
-					responses.Push(EncodeResultResponse(id, result))
-				}
-				.Err(err) => {
-					responses.Push(EncodeErrorResponse(.Some(id), err, opts.exposeInternalErrors))
-				}
-			}
-		} else {
-			HandleNotification(core, msg.method, msg.params)
-		}
-	}
-	if doc.isBatch {
-		if responses.Len() == 0 {
+	if !doc.isBatch {
+		if doc.messages.Len() == 0 {
 			return .Ok(.None)
 		}
-		return .Ok(.Some(EncodeBatchResponses(responses)))
+		return .Ok(HandleOneMessageUnlocked(core, doc.messages[0], opts.exposeInternalErrors))
+	}
+	let responses = List[String].WithCapacity(doc.messages.Len())
+	var i: I64 = 0
+	for i < doc.messages.Len() {
+		if let .Some(reply) = HandleOneMessageUnlocked(core, doc.messages[i], opts.exposeInternalErrors) {
+			responses.Push(reply)
+		}
+		i += 1
 	}
 	if responses.Len() == 0 {
 		return .Ok(.None)
 	}
-	.Ok(.Some(responses[0]))
+	.Ok(.Some(EncodeBatchResponses(responses)))
 }

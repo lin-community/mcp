@@ -140,11 +140,174 @@ def SmartMcpHttpAdapter {
 	}
 }
 
+fun WriteSmartMcpError(var ctx: smart_http.RequestCtx, status: I64, err: McpError, exposeInternal: Bool) {
+	ctx.SetStatus(status)
+	ctx.SetHeader("Content-Type", "application/json; charset=utf-8")
+	ctx.WriteString(EncodeErrorResponse(.None, err, exposeInternal))
+}
+
 def SmartMcpHttpAdapter: smart_http.HttpHandler {
-	/// Dispatches one pooled `smart_http.RequestCtx` through `HttpAdapter.Handle`.
+	/// Dispatches one pooled `smart_http.RequestCtx` directly onto `McpServer` without
+	/// intermediate request/response header map allocations, enforcing single-pass
+	/// duplicate-header fail-closed security checks for `Origin`, `Mcp-Session-Id`, and `Content-Type`.
 	pub fun ServeHttp(self, var ctx: smart_http.RequestCtx) {
-		let req = SmartCtxToMcpRequest(ctx)
-		let resp = self.adapter.Handle(self.server, req)
-		WriteMcpResponseToSmartCtx(resp, var ctx)
+		let opts = self.adapter.Options()
+		let hdrs = ctx.Headers()
+		var origin = ""
+		var originCount: I64 = 0
+		var sid = ""
+		var sidCount: I64 = 0
+		var contentType = ""
+		var ctCount: I64 = 0
+		var acceptSse = false
+		var acceptJson = false
+		var hi: I64 = 0
+		for hi < hdrs.Len() {
+			let h = hdrs[hi]
+			let hn = h.name.Len()
+			if hn == 6 && AsciiEqCIStr(h.name, "Origin") {
+				origin = h.value
+				originCount += 1
+			} else if hn == 6 && AsciiEqCIStr(h.name, "Accept") {
+				if AsciiContainsCI(h.value, "text/event-stream") {
+					acceptSse = true
+				}
+				if AsciiContainsCI(h.value, "application/json") {
+					acceptJson = true
+				}
+			} else if hn == 12 && AsciiEqCIStr(h.name, "Content-Type") {
+				contentType = h.value
+				ctCount += 1
+			} else if hn == 14 && AsciiEqCIStr(h.name, "Mcp-Session-Id") {
+				sid = h.value
+				sidCount += 1
+			}
+			hi += 1
+		}
+		if originCount > 1 || (originCount == 1 && !IsOriginAllowed(origin, opts)) {
+			WriteSmartMcpError(
+				var ctx,
+				403,
+				McpError.New(.InvalidRequest, "Forbidden origin"),
+				opts.exposeInternalErrors,
+			)
+			return
+		}
+		let method = ctx.Method()
+		match method {
+			.Options => {
+				ctx.SetStatus(204)
+				ctx.SetHeader("Allow", "POST, OPTIONS")
+				return
+			}
+			.Post => {}
+			_ => {
+				ctx.SetHeader("Allow", "POST, OPTIONS")
+				WriteSmartMcpError(
+					var ctx,
+					405,
+					McpError.New(.InvalidRequest, "Method not allowed"),
+					opts.exposeInternalErrors,
+				)
+				return
+			}
+		}
+		let reqPath = if ctx.Path().Len() > 0 {
+			ctx.Path()
+		} else if ctx.RawTarget().Len() > 0 {
+			ctx.RawTarget()
+		} else {
+			"/"
+		}
+		if !PathMatchesEndpoint(reqPath, opts.endpointPath) {
+			WriteSmartMcpError(var ctx, 404, McpError.New(.InvalidRequest, "Not found"), opts.exposeInternalErrors)
+			return
+		}
+		let expectedSid = self.adapter.SessionId()
+		if sidCount > 1 {
+			WriteSmartMcpError(
+				var ctx,
+				400,
+				McpError.New(.InvalidRequest, "Invalid Mcp-Session-Id header"),
+				opts.exposeInternalErrors,
+			)
+			return
+		}
+		if sidCount == 1 {
+			if !IsValidSessionId(sid) {
+				WriteSmartMcpError(
+					var ctx,
+					400,
+					McpError.New(.InvalidRequest, "Invalid Mcp-Session-Id header"),
+					opts.exposeInternalErrors,
+				)
+				return
+			}
+			if expectedSid.Len() > 0 && !ConstantTimeEqualStr(sid, expectedSid) {
+				WriteSmartMcpError(
+					var ctx,
+					404,
+					McpError.New(.InvalidRequest, "Unknown Mcp-Session-Id"),
+					opts.exposeInternalErrors,
+				)
+				return
+			}
+		} else if expectedSid.Len() > 0 && self.server.State() == .Ready {
+			WriteSmartMcpError(
+				var ctx,
+				400,
+				McpError.New(.InvalidRequest, "Missing Mcp-Session-Id header"),
+				opts.exposeInternalErrors,
+			)
+			return
+		}
+		if ctCount != 1 || !IsJsonContentTypeValue(contentType) {
+			WriteSmartMcpError(
+				var ctx,
+				415,
+				McpError.New(.InvalidRequest, "Content-Type must be application/json"),
+				opts.exposeInternalErrors,
+			)
+			return
+		}
+		let body = ctx.BodyString()
+		let limits = self.server.Limits()
+		if body.Len() > limits.maxMessageBytes {
+			WriteSmartMcpError(
+				var ctx,
+				413,
+				McpError.WithDetail(
+					.LimitExceeded,
+					"message exceeds maxMessageBytes",
+					body.Len().ToString() + " > " + limits.maxMessageBytes.ToString(),
+				),
+				opts.exposeInternalErrors,
+			)
+			return
+		}
+		match self.server.HandleMessage(body) {
+			.None => {
+				ctx.SetStatus(202)
+				ctx.SetHeader("Content-Type", "application/json; charset=utf-8")
+				if expectedSid.Len() > 0 {
+					ctx.SetHeader("Mcp-Session-Id", expectedSid)
+				}
+			}
+			.Some(reply) => {
+				let wantsSse = acceptSse && !acceptJson
+				ctx.SetStatus(200)
+				if expectedSid.Len() > 0 {
+					ctx.SetHeader("Mcp-Session-Id", expectedSid)
+				}
+				if wantsSse {
+					ctx.SetHeader("Content-Type", "text/event-stream; charset=utf-8")
+					ctx.SetHeader("Cache-Control", "no-cache")
+					ctx.WriteString(FormatSseBody(reply))
+				} else {
+					ctx.SetHeader("Content-Type", "application/json; charset=utf-8")
+					ctx.WriteString(reply)
+				}
+			}
+		}
 	}
 }
