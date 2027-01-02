@@ -1,0 +1,681 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>mcp 0.1.8 · Pure-Lin Model Context Protocol (MCP) SDK for Lin Programming Language</title>
+  <meta name="description" content="mcp 0.1.8 for the Lin Programming Language (Lin Lang): 100% pure-Lin ([pure], 0 FFI, 0 unsafe) Model Context Protocol SDK with Sans-IO JSON-RPC 2.0 core, McpServer/McpClient, bounded stdio framing, Streamable HTTP/SSE, strict json-schema checks, and Origin DNS-rebinding defense.">
+  <link rel="canonical" href="https://lin-community.github.io/mcp/">
+  <link rel="alternate" hreflang="en" href="https://lin-community.github.io/mcp/">
+  <link rel="alternate" hreflang="zh-CN" href="https://lin-community.github.io/mcp/zh/">
+  <link rel="alternate" hreflang="x-default" href="https://lin-community.github.io/mcp/">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="llms.txt">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="mcp · Lin Programming Language">
+  <meta property="og:title" content="mcp 0.1.8 · Pure-Lin Model Context Protocol (MCP) SDK for Lin Lang">
+  <meta property="og:description" content="Sans-IO JSON-RPC 2.0 core, McpServer/McpClient, MCP 2025-03-26 &amp; 2025-06-18, schema-guarded tools (7.2 us), stdio framing, and Streamable HTTP/SSE (4.3 us SmartMcpHttpAdapter).">
+  <meta property="og:url" content="https://lin-community.github.io/mcp/">
+  <meta property="og:image" content="https://lin-community.github.io/mcp/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="zh_CN">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="mcp 0.1.8 · Pure-Lin Model Context Protocol (MCP) SDK for Lin Programming Language">
+  <meta name="twitter:description" content="Pure-Lin MCP SDK with Sans-IO JSON-RPC 2.0, schema-guarded tools, bounded stdio, Streamable HTTP/SSE, and DNS-rebinding defense.">
+  <meta name="twitter:image" content="https://lin-community.github.io/mcp/assets/og-card.png">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareSourceCode",
+    "name": "mcp",
+    "alternateName": "mcp for Lin Programming Language",
+    "programmingLanguage": "Lin",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0",
+    "softwareVersion": "0.1.8",
+    "codeRepository": "https://github.com/lin-community/mcp",
+    "url": "https://lin-community.github.io/mcp/",
+    "description": "Pure-Lin Model Context Protocol (MCP) SDK: Sans-IO JSON-RPC 2.0 core, McpServer/McpClient, stdio framing, Streamable HTTP/SSE, and strict schema checks."
+  }
+  </script>
+  <link rel="icon" type="image/svg+xml" href="assets/mcp.svg">
+  <link rel="preload" href="assets/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const params = new URLSearchParams(location.search);
+      const qTheme = params.get("theme");
+      let theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      try {
+        const saved = localStorage.getItem("lin-doc-theme");
+        if (saved === "light" || saved === "dark") theme = saved;
+      } catch {}
+      if (qTheme === "light" || qTheme === "dark") theme = qTheme;
+      root.dataset.theme = theme;
+    })();
+  </script>
+  <link rel="stylesheet" href="index.css">
+</head>
+<body>
+  <svg hidden aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-copy" viewBox="0 0 24 24"><path d="M9 10a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H10a1 1 0 0 1-1-1ZM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></symbol>
+    <symbol id="i-tick" viewBox="0 0 24 24"><path d="m4 12 5 5 11-11"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5"/></symbol>
+    <symbol id="i-lang" viewBox="0 0 24 24"><path d="M3 5h11M8 3v2m4 0C11 10 8 13 3 15m2-7c1 2.5 4 5 6.5 6M12 21l4.5-11 4.5 11m-7-4h5"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M7 17 17 7M8 7h9v9"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 9 4v5q0 6-9 10-9-4-9-10V7Zm-4 9 3 3 5-6"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 3 14h7l-1 8 10-12h-7Z"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5Zm-9 9 9 5 9-5m-18 4 9 5 9-5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6m8 14h8"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18-3-3.5-3-14.5 0-18Z"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6C10 4.5 6 4 2 5v14c4-1 8-.5 10 1 2-1.5 6-2 10-1V5c-4-1-8-.5-10 1Zm0 0v14"/></symbol>
+  </svg>
+
+  <a class="skip" href="#builder">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top">
+        <img class="brand-logo" src="assets/mcp.svg" width="32" height="28" alt="">
+        <span class="brand-word">mcp</span>
+        <span class="brand-ver">v0.1.8</span>
+      </a>
+      <nav class="main-nav" id="mainNav" aria-label="Primary">
+        <a href="#builder">Builder</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#security">Security Rules</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="guides/pure-lin-mcp-server/">Guide</a>
+        <a href="vs/official-ts-python-rust-mcp/">Compare</a>
+        <a href="llms.txt">llms.txt</a>
+      </nav>
+      <div class="header-actions">
+        <a class="lang-btn" href="zh/" aria-label="Switch to Chinese">
+          <svg class="icon" aria-hidden="true"><use href="#i-lang"></use></svg>
+          <span>中文</span>
+        </a>
+        <button class="icon-btn" id="themeBtn" type="button" aria-label="Toggle theme">
+          <svg class="icon icon-moon" aria-hidden="true"><use href="#i-moon"></use></svg>
+          <svg class="icon icon-sun" aria-hidden="true"><use href="#i-sun"></use></svg>
+        </button>
+        <a class="icon-btn github-btn" href="https://github.com/lin-community/mcp" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository" title="GitHub">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/>
+          </svg>
+        </a>
+        <button class="icon-btn menu-btn" id="menuBtn" type="button" aria-label="Toggle menu" aria-expanded="false" aria-controls="mainNav">
+          <svg class="icon icon-menu" aria-hidden="true"><use href="#i-menu"></use></svg>
+          <svg class="icon icon-close" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- HERO -->
+    <section class="hero" aria-labelledby="heroTitle">
+      <div class="hero-backdrop" aria-hidden="true">
+        <div class="hero-grid"></div>
+        <div class="hero-aura"></div>
+        <div class="hero-rail"></div>
+      </div>
+
+      <div class="container hero-inner">
+        <div class="hero-copy">
+          <div class="badge-row">
+            <span class="pill pill-pure">
+              <span class="pulse-dot" aria-hidden="true"></span>
+              <span>v0.1.8 &middot; Pure Lin &middot; 0 FFI &middot; 0 unsafe</span>
+            </span>
+            <span class="pill">Lin &ge; 0.22.0 &middot; Apache-2.0</span>
+          </div>
+
+          <h1 id="heroTitle">Pure-Lin Model Context Protocol (MCP) SDK.</h1>
+
+          <p class="hero-lead">
+            A Sans-IO JSON-RPC 2.0 protocol core, <code>McpServer</code> &amp; <code>McpClient</code>, bounded <code>stdio</code> framing, and a Streamable HTTP / SSE adapter for the <strong>Lin Programming Language</strong> — with compiled <code>json-schema</code> tool validation and HTTP <code>Origin</code> DNS-rebinding defense.
+          </p>
+
+          <div class="hero-actions">
+            <a class="btn primary" href="#builder">
+              <svg class="icon" aria-hidden="true"><use href="#i-code"></use></svg>
+              <span>Tool &amp; Capability Builder</span>
+            </a>
+            <a class="btn secondary-lg" href="guides/pure-lin-mcp-server/">
+              <svg class="icon" aria-hidden="true"><use href="#i-book"></use></svg>
+              <span>Server Guide</span>
+            </a>
+            <button class="cmd-chip" type="button" data-copy="mcp = { pkg = &quot;lin-community/mcp&quot;, version = &quot;0.1.8&quot; }" aria-label="Copy lin.toml dependency">
+              <span class="prompt">+</span>
+              <code>lin-community/mcp@0.1.8</code>
+              <span class="cmd-copy-state" aria-hidden="true">
+                <svg class="icon icon-copy"><use href="#i-copy"></use></svg>
+                <svg class="icon icon-tick"><use href="#i-tick"></use></svg>
+              </span>
+            </button>
+          </div>
+
+          <div class="kpi-strip" aria-label="Verified benchmarks and protocol facts">
+            <div class="kpi-pill">
+              <strong class="kpi-num kpi-cyan">3.1 us</strong>
+              <span class="kpi-label">Ping Dispatch (9 allocs)</span>
+            </div>
+            <div class="kpi-pill">
+              <strong class="kpi-num kpi-teal">7.2 us</strong>
+              <span class="kpi-label">Schema-Checked Tool Call</span>
+            </div>
+            <div class="kpi-pill">
+              <strong class="kpi-num kpi-emerald">4.3 us</strong>
+              <span class="kpi-label">SmartMcpHttpAdapter</span>
+            </div>
+            <div class="kpi-pill">
+              <strong class="kpi-num kpi-amber">4 MiB</strong>
+              <span class="kpi-label">Hard Pre-Parse Budget</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-preview">
+          <div class="code-window hero-code-card">
+            <div class="window-head">
+              <div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+              <div class="window-tabs" role="tablist" aria-label="Real mcp code examples">
+                <button type="button" class="win-tab active" role="tab" aria-selected="true" data-hero-tab="quickstart">Quickstart</button>
+                <button type="button" class="win-tab" role="tab" aria-selected="false" data-hero-tab="stdio">stdio</button>
+                <button type="button" class="win-tab" role="tab" aria-selected="false" data-hero-tab="http">HTTP / SSE</button>
+                <button type="button" class="win-tab" role="tab" aria-selected="false" data-hero-tab="smart">Smart HTTP</button>
+              </div>
+              <button class="copy-btn" id="heroCopyBtn" type="button">
+                <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"></use></svg>
+                <svg class="icon icon-tick" aria-hidden="true"><use href="#i-tick"></use></svg>
+                <span>Copy</span>
+              </button>
+            </div>
+            <pre class="code-body" id="heroCode" tabindex="0"><code></code></pre>
+            <div class="window-foot">
+              <span class="foot-tag" id="heroFootTag">Sans-IO in-memory handshake + schema guard</span>
+              <a class="foot-link" href="guides/pure-lin-mcp-server/">
+                <span>Walkthrough</span>
+                <svg class="icon" aria-hidden="true"><use href="#i-arrow"></use></svg>
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- INTERACTIVE MCP JSON-RPC 2.0 TOOL & CAPABILITY BUILDER -->
+    <section id="builder" class="section alternate" aria-labelledby="builderTitle">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">Interactive Protocol Builder</span>
+            <h2 id="builderTitle">MCP JSON-RPC 2.0 Tool &amp; Capability Builder</h2>
+            <p class="section-sub">Toggle transports, MCP protocol revisions, and server capabilities to preview real <code>mcp 0.1.8</code> server wiring alongside exact JSON-RPC 2.0 request/response frames.</p>
+          </div>
+          <span class="pill pill-pure">MCP 2025-03-26 &amp; 2025-06-18</span>
+        </div>
+
+        <div class="builder-layout">
+          <div class="builder-controls">
+            <div class="control-card">
+              <div>
+                <div class="group-label">1. Transport Adapter</div>
+                <div class="seg-row" role="group" aria-label="Transport">
+                  <button type="button" class="seg-btn active" data-transport="stdio" aria-pressed="true">
+                    <strong>stdio</strong>
+                    <span>StdioFramer &amp; ServeStdio</span>
+                  </button>
+                  <button type="button" class="seg-btn" data-transport="http" aria-pressed="false">
+                    <strong>HttpAdapter</strong>
+                    <span>std.http / grove.web</span>
+                  </button>
+                  <button type="button" class="seg-btn" data-transport="smart" aria-pressed="false">
+                    <strong>SmartMcpHttp</strong>
+                    <span>smart-http ^0.2.0</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div class="group-label">2. Negotiated MCP Revision</div>
+                <div class="seg-row two" role="group" aria-label="Protocol revision">
+                  <button type="button" class="seg-btn active" data-proto="2025-06-18" aria-pressed="true">
+                    <strong>2025-06-18</strong>
+                    <span>LATEST_PROTOCOL_VERSION</span>
+                  </button>
+                  <button type="button" class="seg-btn" data-proto="2025-03-26" aria-pressed="false">
+                    <strong>2025-03-26</strong>
+                    <span>Echoed when requested</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div class="group-label">3. Server Capabilities</div>
+                <div class="cap-toggles" role="group" aria-label="Server capabilities">
+                  <button type="button" class="cap-toggle active" data-cap="tools" aria-pressed="true">
+                    <div>
+                      <strong>Tools (Schema-Guarded)</strong>
+                      <small>tools/list &middot; tools/call &middot; compiled json-schema</small>
+                    </div>
+                    <span class="cap-state">ON</span>
+                  </button>
+                  <button type="button" class="cap-toggle active" data-cap="resources" aria-pressed="true">
+                    <div>
+                      <strong>Resources (Text Content)</strong>
+                      <small>resources/list &middot; resources/read</small>
+                    </div>
+                    <span class="cap-state">ON</span>
+                  </button>
+                  <button type="button" class="cap-toggle" data-cap="prompts" aria-pressed="false">
+                    <div>
+                      <strong>Prompts (Typed Arguments)</strong>
+                      <small>prompts/list &middot; prompts/get</small>
+                    </div>
+                    <span class="cap-state">OFF</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div class="group-label">4. Wire Exchange Preview</div>
+                <div class="wire-pills" role="group" aria-label="JSON-RPC wire preview">
+                  <button type="button" class="wire-pill active" data-wire="init" aria-pressed="true">initialize</button>
+                  <button type="button" class="wire-pill" data-wire="tool_ok" aria-pressed="false">tools/call (valid)</button>
+                  <button type="button" class="wire-pill" data-wire="tool_err" aria-pressed="false">tools/call (-32602)</button>
+                  <button type="button" class="wire-pill" data-wire="resource" aria-pressed="false">resources/read</button>
+                  <button type="button" class="wire-pill" data-wire="prompt" aria-pressed="false">prompts/get</button>
+                  <button type="button" class="wire-pill" data-wire="origin_403" aria-pressed="false">Origin 403</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="builder-output">
+            <div class="code-window compact">
+              <div class="window-head">
+                <div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+                <span class="window-title" id="builderServerTitle">examples/stdio_server.lin</span>
+                <span class="window-pill">Lin &ge; 0.22.0</span>
+                <button class="copy-btn" id="copyServerBtn" type="button">
+                  <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"></use></svg>
+                  <svg class="icon icon-tick" aria-hidden="true"><use href="#i-tick"></use></svg>
+                  <span>Copy</span>
+                </button>
+              </div>
+              <pre class="code-body" id="builderServerCode" tabindex="0"><code></code></pre>
+            </div>
+
+            <div class="code-window compact">
+              <div class="window-head">
+                <span class="window-title" id="builderRpcTitle">NDJSON stdio wire</span>
+                <button class="copy-btn" id="copyRpcBtn" type="button">
+                  <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"></use></svg>
+                  <svg class="icon icon-tick" aria-hidden="true"><use href="#i-tick"></use></svg>
+                  <span>Copy</span>
+                </button>
+              </div>
+              <pre class="code-body" id="builderRpcCode" tabindex="0"><code></code></pre>
+            </div>
+
+            <div class="summary-strip" id="builderSummary"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ARCHITECTURE & CAPABILITIES -->
+    <section id="architecture" class="section" aria-labelledby="archTitle">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">Architecture</span>
+            <h2 id="archTitle">Sans-IO Protocol Core, Bounded Transports</h2>
+            <p class="section-sub">The JSON-RPC 2.0 core, session state machine, and <code>McpServer</code>/<code>McpClient</code> carry zero I/O assumptions. Process and network adapters compile conditionally via <code>@file:When</code>.</p>
+          </div>
+        </div>
+
+        <div class="cards-grid">
+          <article class="feature-card">
+            <div class="card-top">
+              <div class="icon-badge"><svg class="icon"><use href="#i-layers"></use></svg></div>
+              <span class="card-metric">Sans-IO Core</span>
+            </div>
+            <h3>Strict JSON-RPC 2.0 Codec</h3>
+            <p>Uses <code>std.json.{Value, ParseConfig}</code> to reject duplicate keys and trailing garbage. Supports single and batch messages, notification no-reply semantics, and pre-parse size gating.</p>
+            <div class="card-tags">
+              <span class="feat-tag">ParseDocument</span>
+              <span class="feat-tag">EncodeBatchResponses</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-top">
+              <div class="icon-badge teal"><svg class="icon"><use href="#i-shield"></use></svg></div>
+              <span class="card-metric">7.2 us</span>
+            </div>
+            <h3>Compiled <code>json-schema</code> Guard</h3>
+            <p><code>RegisterTool</code> precompiles each tool&apos;s <code>inputSchema</code> with <code>lin-community/json-schema</code>. Invalid <code>tools/call</code> arguments return <code>-32602</code> and the handler never runs.</p>
+            <div class="card-tags">
+              <span class="feat-tag">RegisterTool</span>
+              <span class="feat-tag">Draft 2020-12 subset</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-top">
+              <div class="icon-badge emerald"><svg class="icon"><use href="#i-terminal"></use></svg></div>
+              <span class="card-metric">HAS_PROCESS</span>
+            </div>
+            <h3>Bounded <code>stdio</code> Transport</h3>
+            <p><code>StdioFramer</code> handles newline-delimited UTF-8 JSON with per-line recovery for <code>LimitExceeded</code> (<code>-32600</code>) and <code>InvalidUtf8</code> (<code>-32700</code>). <code>ServeStdio</code> writes only protocol frames to stdout.</p>
+            <div class="card-tags">
+              <span class="feat-tag">StdioFramer</span>
+              <span class="feat-tag">ServeStdio</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-top">
+              <div class="icon-badge"><svg class="icon"><use href="#i-globe"></use></svg></div>
+              <span class="card-metric">HAS_NET</span>
+            </div>
+            <h3>Streamable HTTP / SSE Adapters</h3>
+            <p>Framework-neutral <code>HttpAdapter.Handle</code>, direct <code>std.http.Server</code> via <code>HandleStd</code>, or <code>SmartMcpHttpAdapter</code> powered by <code>smart-http ^0.2.0</code> (4.3 us median, RFC 9112 hardened).</p>
+            <div class="card-tags">
+              <span class="feat-tag">HttpAdapter</span>
+              <span class="feat-tag">SmartMcpHttpAdapter</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-top">
+              <div class="icon-badge amber"><svg class="icon"><use href="#i-lock"></use></svg></div>
+              <span class="card-metric">HTTP 403</span>
+            </div>
+            <h3>DNS-Rebinding Origin Defense</h3>
+            <p>Requests with an <code>Origin</code> header must come from loopback (<code>localhost</code>, <code>127.0.0.1</code>, <code>[::1]</code>, any port) or explicit <code>allowedOrigins</code>. <code>Origin: null</code> and external origins return <code>403</code>.</p>
+            <div class="card-tags">
+              <span class="feat-tag">IsLoopbackOrigin</span>
+              <span class="feat-tag">IsOriginAllowed</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-top">
+              <div class="icon-badge teal"><svg class="icon"><use href="#i-bolt"></use></svg></div>
+              <span class="card-metric">--race Tested</span>
+            </div>
+            <h3><code>McpClient</code> &amp; <code>McpLock</code></h3>
+            <p>Full Sans-IO client request builders with typed id correlation (<code>string</code>/<code>integer</code>/<code>null</code>). Server registries and client pending maps are guarded by lock-free CAS + FIFO <code>McpLock</code>.</p>
+            <div class="card-tags">
+              <span class="feat-tag">McpClient</span>
+              <span class="feat-tag">4-coroutine race test</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECURITY RULES & HARD BUDGETS -->
+    <section id="security" class="section alternate" aria-labelledby="secTitle">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">Protocol &amp; Security Guarantees</span>
+            <h2 id="secTitle">Methods, Error Codes &amp; Hard Budgets</h2>
+            <p class="section-sub">Every protocol edge case, registration budget, and HTTP status code is enforced before business handlers execute.</p>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="table-card">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Method / Rule</th>
+                    <th scope="col">Enforced Behavior</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>initialize</code></td>
+                    <td>Requires <code>protocolVersion</code>; echoes <code>2025-03-26</code> / <code>2025-06-18</code>, otherwise falls back to <code>2025-06-18</code>. Duplicate initialize returns <code>-32600</code>.</td>
+                  </tr>
+                  <tr>
+                    <td><code>notifications/initialized</code></td>
+                    <td>Notification only; moves <code>InitReceived &rarr; Ready</code> with no reply. Sent as a request returns <code>-32600</code>.</td>
+                  </tr>
+                  <tr>
+                    <td><code>ping</code></td>
+                    <td>Allowed before and after initialize; returns <code>{}</code>.</td>
+                  </tr>
+                  <tr>
+                    <td>Before <code>Ready</code></td>
+                    <td><code>tools/*</code>, <code>resources/*</code>, and <code>prompts/*</code> return <code>-32600</code> until <code>notifications/initialized</code> completes.</td>
+                  </tr>
+                  <tr>
+                    <td><code>tools/call</code></td>
+                    <td>Unknown tool or schema failure returns <code>-32602</code> before handler invocation; panics and internal errors are masked as <code>-32603</code> unless <code>exposeInternalErrors = true</code>.</td>
+                  </tr>
+                  <tr>
+                    <td>Malformed / Oversize</td>
+                    <td>Duplicate keys or trailing garbage return <code>-32700</code> (<code>id: null</code>). Oversized messages return <code>-32600</code> with <code>data.kind = "LimitExceeded"</code> (HTTP <code>413</code>).</td>
+                  </tr>
+                  <tr>
+                    <td>HTTP Status Codes</td>
+                    <td><code>403</code> bad Origin, <code>404</code> path, <code>405</code> method (incl. <code>GET</code>), <code>413</code> oversize, <code>415</code> content type, <code>202</code> notification-only, <code>200</code> JSON or SSE <code>text/event-stream</code>.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <aside class="limits-box" aria-label="McpLimits defaults">
+            <h3><code>McpLimits.Default()</code></h3>
+            <div class="limit-list">
+              <div class="limit-row">
+                <div><code>maxMessageBytes</code><br><small>Pre-parse, HTTP body, stdio frame, client encode</small></div>
+                <strong>4,194,304 (4 MiB)</strong>
+              </div>
+              <div class="limit-row">
+                <div><code>maxTools</code><br><small>Checked in RegisterTool before schema compile</small></div>
+                <strong>256</strong>
+              </div>
+              <div class="limit-row">
+                <div><code>maxResources</code><br><small>Checked in RegisterResource</small></div>
+                <strong>512</strong>
+              </div>
+              <div class="limit-row">
+                <div><code>maxPrompts</code><br><small>Checked in RegisterPrompt</small></div>
+                <strong>256</strong>
+              </div>
+              <div class="limit-row">
+                <div><code>maxPendingRequests</code><br><small>Checked in McpClient.Request</small></div>
+                <strong>256</strong>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- VERIFIED BENCHMARKS -->
+    <section id="benchmarks" class="section" aria-labelledby="benchTitle">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">Measured Baselines</span>
+            <h2 id="benchTitle">Verified Performance on Lin 0.22.0</h2>
+            <p class="section-sub">Measured on official <strong>Lin 0.22.0</strong> (<code>aarch64-macos</code>, <code>lin bench --opt speed --time 100ms --samples 3</code>, <code>mcp@0.1.8</code> with <code>json-schema@0.1.7</code> + <code>smart-http@0.2.4</code>) with every size, strict JSON, session, and schema check enabled.</p>
+          </div>
+        </div>
+
+        <div class="bench-kpi-grid">
+          <div class="bench-kpi">
+            <code>BenchDispatchPing</code>
+            <strong>3.1 <small>us</small></strong>
+            <span>1.2 KB &middot; 9 allocs/op</span>
+          </div>
+          <div class="bench-kpi">
+            <code>SmartMcpHttpAdapter</code>
+            <strong>4.3 <small>us</small></strong>
+            <span>1.2 KB &middot; 10 allocs/op</span>
+          </div>
+          <div class="bench-kpi">
+            <code>BenchToolsList64</code>
+            <strong>5.2 <small>us</small></strong>
+            <span>13.6 KB &middot; 9 allocs/op</span>
+          </div>
+          <div class="bench-kpi">
+            <code>ToolCall + Schema</code>
+            <strong>7.2 <small>us</small></strong>
+            <span>2.9 KB &middot; 22 allocs/op</span>
+          </div>
+          <div class="bench-kpi">
+            <code>JsonRpcRoundTrip</code>
+            <strong>15.0 <small>us</small></strong>
+            <span>6.1 MB/s &middot; 7.0 KB &middot; 44 allocs</span>
+          </div>
+        </div>
+
+        <div class="table-card">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Benchmark</th>
+                  <th scope="col" class="num">Median</th>
+                  <th scope="col" class="num">Throughput</th>
+                  <th scope="col" class="num">B/op</th>
+                  <th scope="col" class="num">allocs/op</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>BenchDispatchPing</code></td>
+                  <td class="num good">3.1 us</td>
+                  <td class="num">&mdash;</td>
+                  <td class="num">1.2 KB</td>
+                  <td class="num">9</td>
+                </tr>
+                <tr>
+                  <td><code>BenchToolCallWithSchemaCheck</code></td>
+                  <td class="num good">7.2 us</td>
+                  <td class="num">&mdash;</td>
+                  <td class="num">2.9 KB</td>
+                  <td class="num">22</td>
+                </tr>
+                <tr>
+                  <td><code>BenchToolsList64</code></td>
+                  <td class="num good">5.2 us</td>
+                  <td class="num">&mdash;</td>
+                  <td class="num">13.6 KB</td>
+                  <td class="num">9</td>
+                </tr>
+                <tr>
+                  <td><code>BenchJsonRpcRoundTrip</code></td>
+                  <td class="num good">15.0 us</td>
+                  <td class="num">6.1 MB/s</td>
+                  <td class="num">7.0 KB</td>
+                  <td class="num">44</td>
+                </tr>
+                <tr>
+                  <td><code>BenchSmartMcpHttpAdapterServeHttp</code></td>
+                  <td class="num good">4.3 us</td>
+                  <td class="num">&mdash;</td>
+                  <td class="num">1.2 KB</td>
+                  <td class="num">10</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="bench-note">
+            Reproduce locally: <code>lin bench --opt speed --time 100ms --samples 3 .</code> &mdash; every benchmark rotates 8 deterministic request samples inside the timed loop and consumes response lengths via <code>b.Keep</code>.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- GUIDES, COMPARISON & LIN FOREST -->
+    <section id="resources" class="section alternate" aria-labelledby="resTitle">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">Guides &amp; Ecosystem</span>
+            <h2 id="resTitle">Built for Developers &amp; Coding Agents</h2>
+          </div>
+        </div>
+
+        <div class="resources-grid">
+          <article class="resource-card">
+            <div class="icon-badge"><svg class="icon"><use href="#i-book"></use></svg></div>
+            <h3>Pure-Lin MCP Server Guide</h3>
+            <p>Hands-on walkthrough covering in-memory testing, <code>examples/stdio_server.lin</code>, <code>std.http.Server</code>, and <code>SmartMcpHttpAdapter</code> deployment.</p>
+            <div class="resource-actions">
+              <a class="text-link" href="guides/pure-lin-mcp-server/"><span>Read the guide</span><svg class="icon" aria-hidden="true"><use href="#i-arrow"></use></svg></a>
+            </div>
+          </article>
+
+          <article class="resource-card">
+            <div class="icon-badge teal"><svg class="icon"><use href="#i-layers"></use></svg></div>
+            <h3>vs TS, Python &amp; Rust MCP SDKs</h3>
+            <p>An honest architectural comparison of <code>mcp 0.1.8</code> against the official TypeScript, Python, and Rust SDKs — including current limitations.</p>
+            <div class="resource-actions">
+              <a class="text-link" href="vs/official-ts-python-rust-mcp/"><span>Read comparison</span><svg class="icon" aria-hidden="true"><use href="#i-arrow"></use></svg></a>
+            </div>
+          </article>
+
+          <article class="resource-card">
+            <div class="icon-badge emerald"><svg class="icon"><use href="#i-code"></use></svg></div>
+            <h3>llms.txt &amp; Lin Forest</h3>
+            <p>Machine-readable index of <code>mcp 0.1.8</code> APIs, budgets, and Lin syntax notes alongside the Lin Forest ecosystem.</p>
+            <div class="resource-actions">
+              <a class="text-link" href="llms.txt"><span>Open llms.txt</span><svg class="icon" aria-hidden="true"><use href="#i-arrow"></use></svg></a>
+              <button class="copy-btn-light" type="button" data-copy="https://lin-community.github.io/mcp/llms.txt">
+                <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"></use></svg>
+                <svg class="icon icon-tick" aria-hidden="true"><use href="#i-tick"></use></svg>
+                <span>Copy URL</span>
+              </button>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a class="footer-brand" href="#top">
+        <img src="assets/mcp.svg" alt="" width="24" height="21">
+        <div>
+          <strong>mcp 0.1.8</strong>
+          <span>Pure Lin &middot; 0 FFI &middot; 0 unsafe &middot; Apache-2.0 &middot; Lin &ge; 0.22.0</span>
+        </div>
+      </a>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="zh/">中文</a>
+        <a href="vs/official-ts-python-rust-mcp/">vs TS / Python / Rust</a>
+        <a href="guides/pure-lin-mcp-server/">Server Guide</a>
+        <a href="llms.txt">llms.txt</a>
+        <a href="https://lin-community.github.io/grove/" target="_blank" rel="noopener noreferrer">Grove</a>
+        <a href="https://lin-community.github.io/arbor/" target="_blank" rel="noopener noreferrer">Arbor</a>
+        <a href="https://lin-community.github.io/acorn/" target="_blank" rel="noopener noreferrer">Acorn</a>
+        <a href="https://github.com/linlang-dev/lin" target="_blank" rel="noopener noreferrer">Lin Language</a>
+        <a href="https://github.com/lin-community/mcp" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="index.js"></script>
+</body>
+</html>

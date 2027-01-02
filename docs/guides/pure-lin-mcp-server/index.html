@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Pure-Lin MCP Server Guide · mcp 0.1.8 for Lin Programming Language</title>
+  <meta name="description" content="Hands-on guide for building a pure-Lin Model Context Protocol (MCP) server using mcp 0.1.8 in the Lin Programming Language: schema-guarded tools, stdio transport, std.http.Server, SmartMcpHttpAdapter, and verification tests.">
+  <link rel="canonical" href="https://lin-community.github.io/mcp/guides/pure-lin-mcp-server/">
+  <link rel="alternate" hreflang="en" href="https://lin-community.github.io/mcp/guides/pure-lin-mcp-server/">
+  <link rel="alternate" hreflang="x-default" href="https://lin-community.github.io/mcp/guides/pure-lin-mcp-server/">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="../../llms.txt">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="mcp · Lin Programming Language">
+  <meta property="og:title" content="Hands-On Guide: Build a Pure-Lin MCP Server with mcp 0.1.8">
+  <meta property="og:description" content="Step-by-step Lin Programming Language guide for schema-guarded MCP tools, bounded stdio framing, and Streamable HTTP/SSE servers.">
+  <meta property="og:url" content="https://lin-community.github.io/mcp/guides/pure-lin-mcp-server/">
+  <meta property="og:image" content="https://lin-community.github.io/mcp/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Pure-Lin MCP Server Guide · mcp 0.1.8">
+  <meta name="twitter:description" content="Step-by-step recipes for building pure-Lin stdio and Streamable HTTP MCP servers with strict schema checks.">
+  <meta name="twitter:image" content="https://lin-community.github.io/mcp/assets/og-card.png">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "Hands-On Guide: Build a Pure-Lin MCP Server with mcp 0.1.8",
+    "description": "Step-by-step guide for building schema-guarded stdio and Streamable HTTP/SSE MCP servers in the Lin Programming Language.",
+    "url": "https://lin-community.github.io/mcp/guides/pure-lin-mcp-server/",
+    "about": {
+      "@type": "SoftwareSourceCode",
+      "name": "mcp",
+      "softwareVersion": "0.1.8",
+      "programmingLanguage": "Lin",
+      "license": "https://www.apache.org/licenses/LICENSE-2.0",
+      "codeRepository": "https://github.com/lin-community/mcp",
+      "url": "https://lin-community.github.io/mcp/"
+    }
+  }
+  </script>
+  <link rel="icon" type="image/svg+xml" href="../../assets/mcp.svg">
+  <script>
+    (() => {
+      const root = document.documentElement;
+      let theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      try {
+        const saved = localStorage.getItem("lin-doc-theme");
+        if (saved === "light" || saved === "dark") theme = saved;
+      } catch {}
+      root.dataset.theme = theme;
+    })();
+  </script>
+  <link rel="stylesheet" href="../../index.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="../../">
+        <img class="brand-logo" src="../../assets/mcp.svg" width="32" height="28" alt="">
+        <span class="brand-word">mcp</span>
+        <span class="brand-ver">v0.1.8</span>
+      </a>
+      <nav class="main-nav" aria-label="Primary">
+        <a href="../../">Home</a>
+        <a href="../../zh/">中文</a>
+        <a href="../../vs/official-ts-python-rust-mcp/">Comparison</a>
+        <a href="../../llms.txt">llms.txt</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="subpage-main">
+    <div class="container">
+      <article class="subpage-article">
+        <div class="subpage-crumb">
+          <a href="../../">mcp</a>
+          <span>/</span>
+          <span>Guides</span>
+        </div>
+        <h1>Build a Pure-Lin MCP Server</h1>
+        <p class="subpage-lead">
+          Build, test, and expose a Model Context Protocol server in the <strong>Lin Programming Language</strong> with
+          compiled <code>json-schema</code> tool guards, bounded <code>stdio</code> framing, and Streamable HTTP / SSE —
+          with <strong>0 FFI</strong> and <strong>0 unsafe</strong>.
+        </p>
+
+        <h2>1. Add <code>mcp 0.1.8</code> to <code>lin.toml</code></h2>
+        <pre class="subpage-pre">[dependencies]
+mcp = { pkg = "lin-community/mcp", version = "0.1.8" }</pre>
+        <p>Requires Lin <code>&gt;=0.22.0</code>. Fetch registry dependencies with:</p>
+        <pre class="subpage-pre">lin fetch .</pre>
+
+        <h2>2. Register a Schema-Guarded Tool &amp; Test In-Memory</h2>
+        <p>
+          Because <code>McpServer</code> and <code>McpClient</code> are Sans-IO, you can drive the entire MCP handshake
+          (<code>initialize</code> &rarr; <code>notifications/initialized</code> &rarr; <code>tools/call</code>) in-memory without spawning sockets or subprocesses:
+        </p>
+        <pre class="subpage-pre">import mcp
+import std.json
+
+fun AddHandler(args: json.Value) -> mcp.ToolResult ! mcp.McpError {
+	let m = match args {
+		.Obj(mm) => mm
+		_ => return .Err(mcp.McpError.New(.InvalidParams, "arguments must be an object"))
+	}
+	let a = match m.Get("a") {
+		.Some(.Int(n)) => n
+		_ => 0
+	}
+	let b = match m.Get("b") {
+		.Some(.Int(n)) => n
+		_ => 0
+	}
+	.Ok(mcp.ToolResult.Text((a + b).ToString()))
+}
+
+pub fun Main() {
+	let server = mcp.McpServer.New(mcp.Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, mcp.McpLimits.Default())
+	let schema = "{\"type\":\"object\",\"required\":[\"a\",\"b\"],\"properties\":{\"a\":{\"type\":\"integer\"},\"b\":{\"type\":\"integer\"}},\"additionalProperties\":false}"
+	_ = server.RegisterTool(mcp.NewTool("add", "Add two integers", schema), AddHandler)
+
+	let client = mcp.McpClient.New()
+	let initReq = match client.InitializeRequest() {
+		.Ok(s) => s
+		.Err(_) => ""
+	}
+	let initReply = match server.HandleMessage(initReq) {
+		.Some(s) => s
+		.None => ""
+	}
+	_ = client.HandleMessage(initReply)
+	let notif = match client.InitializedNotification() {
+		.Ok(s) => s
+		.Err(_) => ""
+	}
+	_ = server.HandleMessage(notif)
+
+	let callReq = match client.CallToolRequest("add", json.Value.Obj(["a": json.Value.Int(2), "b": json.Value.Int(3)])) {
+		.Ok(s) => s
+		.Err(_) => ""
+	}
+	let callReply = match server.HandleMessage(callReq) {
+		.Some(s) => s
+		.None => ""
+	}
+	Println(callReply) // {"id":2,"result":{"isError":false,"content":[{"type":"text","text":"5"}]},"jsonrpc":"2.0"}
+}</pre>
+        <p>
+          If a client sends <code>{"a": "oops", "b": 3}</code> or an unexpected extra field, the compiled <code>json-schema</code> validator
+          rejects the call with JSON-RPC <code>-32602</code> and <code>AddHandler</code> never executes.
+        </p>
+
+        <h2>3. Run Over <code>stdio</code> (Zero Stdout Logs)</h2>
+        <p>
+          The runnable example lives in <code>examples/stdio_server.lin</code> (keeping library <code>src/</code> free of <code>pub fun Main()</code>).
+          Launch it directly with:
+        </p>
+        <pre class="subpage-pre">lin run examples/stdio_server.lin</pre>
+        <div class="subpage-callout">
+          <strong>Critical stdio rule:</strong>
+          <code>ServeStdio(server)</code> reads newline-delimited UTF-8 JSON from <code>stdin</code> and writes <strong>only</strong> protocol responses to <code>stdout</code>.
+          Never call <code>Println</code> for debug logs in a stdio server; route diagnostics to <code>std.os.WriteStderr</code> instead.
+        </div>
+
+        <h2>4. Expose Streamable HTTP / SSE Safely</h2>
+        <p>
+          Mount the same <code>McpServer</code> on either the official <code>std.http.Server</code> or the high-throughput <code>SmartMcpHttpAdapter</code> (backed by <code>lin-community/smart-http ^0.2.0</code>):
+        </p>
+        <pre class="subpage-pre">import mcp
+import std.http
+
+// Option A: Mount on official std.http.Server (endpoint "/mcp", loopback Origin policy):
+let adapter = mcp.HttpAdapter.New()
+let handler = (req: http.Request) => adapter.HandleStd(server, req)
+// srv.Serve(handler)
+
+// Option B: smart-http ^0.2.0 (unlimited keep-alive, bounded body, RFC 9112 smuggling defense):
+let smartAdapter = mcp.SmartMcpHttpAdapter.New(server)
+// var smartSrv = smartAdapter.ListenAndStart("127.0.0.1", 8080u16)</pre>
+        <p>
+          For <code>grove.web</code> or custom web frameworks, map requests into <code>mcp.HttpRequest{ method; path; headers; body }</code>,
+          call <code>adapter.Handle(server, req)</code>, and write back <code>status</code>, <code>headers</code>, and <code>body</code>.
+          Non-loopback browser origins must be explicitly whitelisted in <code>HttpAdapterOptions.allowedOrigins</code>; any unapproved <code>Origin</code> receives HTTP <code>403</code>.
+        </p>
+
+        <h2>5. Verify With Quality &amp; Race Gates</h2>
+        <pre class="subpage-pre">lin fmt --check .
+lin check --deny-warnings .
+lin test --no-cache .
+lin test --no-cache --race .
+lin bench --opt speed --time 100ms --samples 3 .</pre>
+        <p>
+          Remember that <code>McpServer</code> holds <code>McpLock</code> while invoking handlers — keep handlers non-reentrant
+          (never call back into the same <code>McpServer</code> instance from inside a handler) and delegate slow I/O to external workers.
+        </p>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a class="footer-brand" href="../../">
+        <img src="../../assets/mcp.svg" alt="" width="24" height="21">
+        <div>
+          <strong>mcp 0.1.8</strong>
+          <span>Pure Lin &middot; Apache-2.0 &middot; Lin &ge; 0.22.0</span>
+        </div>
+      </a>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="../../">Home</a>
+        <a href="../../zh/">中文</a>
+        <a href="../../vs/official-ts-python-rust-mcp/">vs TS / Python / Rust</a>
+        <a href="../../llms.txt">llms.txt</a>
+        <a href="https://lin-community.github.io/grove/" target="_blank" rel="noopener noreferrer">Grove</a>
+        <a href="https://lin-community.github.io/arbor/" target="_blank" rel="noopener noreferrer">Arbor</a>
+        <a href="https://lin-community.github.io/acorn/" target="_blank" rel="noopener noreferrer">Acorn</a>
+        <a href="https://github.com/linlang-dev/lin" target="_blank" rel="noopener noreferrer">Lin Language</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

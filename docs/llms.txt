@@ -1,0 +1,110 @@
+# mcp 0.1.8 — Model Context Protocol (MCP) SDK for Lin Programming Language
+
+> Pure-Lin Model Context Protocol (MCP) SDK: Sans-IO JSON-RPC 2.0 protocol core, `McpServer`, `McpClient`, bounded stdio framing, and Streamable HTTP / SSE adapter with strict `json-schema` argument validation and HTTP `Origin` DNS-rebinding defense.
+
+- Package: `lin-community/mcp` `0.1.8`
+- Lin requirement: `>=0.22.0`
+- License: `Apache-2.0`
+- Purity: Pure Lin (`[pure]`, zero `unsafe`, zero FFI)
+- Dependencies: `json_schema` (`lin-community/json-schema >=0.1.0`), `smart_http` (`lin-community/smart-http ^0.2.0`)
+- Protocol revisions: `2025-03-26` and `2025-06-18` (`LATEST_PROTOCOL_VERSION = "2025-06-18"`)
+- Website: https://lin-community.github.io/mcp/
+- Repository: https://github.com/lin-community/mcp
+
+## Installation
+
+```toml
+[dependencies]
+mcp = { pkg = "lin-community/mcp", version = "0.1.8" }
+```
+
+```bash
+lin fetch .
+```
+
+```lin
+import mcp
+```
+
+## Core Architecture & Modules
+
+- Sans-IO protocol core (`src/jsonrpc.lin`, `src/server.lin`, `src/methods.lin`, `src/client.lin`): strict JSON parsing (`std.json.{Value, ParseConfig}`, rejects duplicate keys and trailing garbage), single and batch JSON-RPC 2.0 messages, notification no-reply semantics, and compact response encoding.
+- Supported methods: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`, `prompts/get`.
+- Schema-guarded tools: `RegisterTool` compiles each `inputSchema` with `lin-community/json-schema`; `tools/call` strictly validates `arguments` before handler execution (`-32602` on invalid input; handler never runs).
+- Hard budgets (`McpLimits.Default()`): `maxMessageBytes = 4194304` (4 MiB), `maxTools = 256`, `maxResources = 512`, `maxPrompts = 256`, `maxPendingRequests = 256`.
+- Standard JSON-RPC error codes: `-32700` Parse error, `-32600` Invalid Request (oversize includes `data.kind = "LimitExceeded"`), `-32601` Method not found, `-32602` Invalid params, `-32603` Internal error (handler details/panics masked by default via `exposeInternalErrors = false`).
+- `stdio` transport (`@file:When(BuildTarget.HAS_PROCESS)`): bounded `StdioFramer`, `EncodeStdioMessage`, `ServeStdio` (writes protocol responses only to stdout; never logs debug text to stdout). Runnable entry in `examples/stdio_server.lin`.
+- Streamable HTTP / SSE (`@file:When(BuildTarget.HAS_NET)`): `HttpAdapter` (`Handle`, `HandleStd` for `std.http.Server`, framework-neutral for `grove.web`) and `SmartMcpHttpAdapter` (`smart-http ^0.2.0` keep-alive, bounded body, RFC 9112 smuggling defense, auth header zeroization). Enforces loopback-only `Origin` check or explicit `allowedOrigins` (`403` otherwise), plus `404` / `405` / `413` / `415` / `202` / SSE `text/event-stream`.
+- Concurrency: `McpLock` (uncontended atomic CAS + `Mutex` / `Channel[Unit]` FIFO handoff on threaded targets; no-op on single-threaded targets). Note: `McpServer` holds its lock while running handlers; do not re-enter the same server inside a handler.
+
+## Quick Start (In-Memory Server + Client)
+
+```lin
+import mcp
+import std.json
+
+fun AddHandler(args: json.Value) -> mcp.ToolResult ! mcp.McpError {
+	let m = match args {
+		.Obj(mm) => mm
+		_ => return .Err(mcp.McpError.New(.InvalidParams, "arguments must be an object"))
+	}
+	let a = match m.Get("a") {
+		.Some(.Int(n)) => n
+		_ => 0
+	}
+	let b = match m.Get("b") {
+		.Some(.Int(n)) => n
+		_ => 0
+	}
+	.Ok(mcp.ToolResult.Text((a + b).ToString()))
+}
+
+pub fun Main() {
+	let server = mcp.McpServer.New(mcp.Implementation{ name: "lin-mcp-server"; version: "0.1.0" }, mcp.McpLimits.Default())
+	let schema = "{\"type\":\"object\",\"required\":[\"a\",\"b\"],\"properties\":{\"a\":{\"type\":\"integer\"},\"b\":{\"type\":\"integer\"}},\"additionalProperties\":false}"
+	_ = server.RegisterTool(mcp.NewTool("add", "Add two integers", schema), AddHandler)
+
+	let client = mcp.McpClient.New()
+	let initReq = match client.InitializeRequest() { .Ok(s) => s; .Err(_) => "" }
+	let initReply = match server.HandleMessage(initReq) { .Some(s) => s; .None => "" }
+	_ = client.HandleMessage(initReply)
+	let notif = match client.InitializedNotification() { .Ok(s) => s; .Err(_) => "" }
+	_ = server.HandleMessage(notif)
+
+	let callReq = match client.CallToolRequest("add", json.Value.Obj(["a": json.Value.Int(2), "b": json.Value.Int(3)])) { .Ok(s) => s; .Err(_) => "" }
+	let callReply = match server.HandleMessage(callReq) { .Some(s) => s; .None => "" }
+	Println(callReply)
+}
+```
+
+## Public API Summary
+
+- Errors: `McpError`, `McpErrorKind`, `JsonRpcCodeFor`, `DefaultErrorMessage`
+- Config & constants: `McpLimits`, `ValidateLimits`, `ServerOptions`, `ClientOptions`, `Implementation`, `PROTOCOL_VERSION_2025_03_26`, `PROTOCOL_VERSION_2025_06_18`, `LATEST_PROTOCOL_VERSION`, `VERSION`
+- JSON-RPC codec: `ParseDocument`, `ParseJsonRpcMessageValue`, `ParseJsonRpcId`, `ValidateMessageSize`, `EncodeRequest`, `EncodeNotification`, `EncodeResultResponse`, `EncodeErrorResponse`, `EncodeErrorWithData`, `EncodeBatchResponses`
+- Types & constructors: `JsonRpcId`, `JsonRpcError`, `RpcMessage`, `RpcDocument`, `RpcResponse`, `RpcIncomingRequest`, `RpcNotification`, `ContentBlock`, `ToolResult`, `ToolDef`, `ResourceDef`, `ResourceContent`, `PromptArgument`, `PromptDef`, `PromptMessage`, `PromptResult`, `SessionState`, `ClientOutcome`, `NewTool`, `NewResource`, `NewPrompt`, `NewPromptArgument`
+- Server: `McpServer.New`, `McpServer.NewWith`, `RegisterTool`, `RegisterResource`, `RegisterPrompt`, `HandleMessage`, `HandleMessageChecked`, `Limits`, `ExposeInternalErrors`, `State`, `ToolCount`, `ResourceCount`, `PromptCount`
+- Client: `McpClient.New`, `McpClient.NewWith`, `Request`, `Notify`, `InitializeRequest`, `InitializedNotification`, `PingRequest`, `ListToolsRequest`, `CallToolRequest`, `ListResourcesRequest`, `ReadResourceRequest`, `ListPromptsRequest`, `GetPromptRequest`, `HandleMessage`, `PendingCount`, `ClearPending`, `PeekNextId`
+- Transports: `StdioFramer`, `StdioFrame`, `EncodeStdioMessage`, `ServeStdio`, `HttpRequest`, `HttpResponse`, `HttpAdapterOptions`, `HttpAdapter`, `SmartMcpHttpAdapter`, `ParseOriginHost`, `IsLoopbackOrigin`, `IsOriginAllowed`, `NormalizePath`, `FormatSseMessage`, `FormatSseBody`
+
+## Performance Baselines (Lin 0.22.0, aarch64-macos, `--opt speed`)
+
+- `BenchDispatchPing`: `3.1 us`, `1.2 KB`, `9 allocs/op`
+- `BenchToolCallWithSchemaCheck`: `7.2 us`, `2.9 KB`, `22 allocs/op`
+- `BenchToolsList64`: `5.2 us`, `13.6 KB`, `9 allocs/op`
+- `BenchJsonRpcRoundTrip`: `15.0 us` (`6.1 MB/s`), `7.0 KB`, `44 allocs/op`
+- `BenchSmartMcpHttpAdapterServeHttp`: `4.3 us`, `1.2 KB`, `10 allocs/op`
+
+## Lin Syntax Notes
+
+- Error unions use `-> T ! E` with `.Ok(val)` and `.Err(err)`; optionals use `?T` with `.Some(v)` and `.None`.
+- Struct literals use `;` or newlines between fields: `mcp.Implementation{ name: "lin-mcp-server"; version: "0.1.0" }`.
+- JSON values use `std.json.Value` (`.Obj`, `.Int`, `.Str`, etc.) in `mcp 0.1.8`.
+- Target-conditional files use `@file:When(BuildTarget.HAS_PROCESS)` and `@file:When(BuildTarget.HAS_NET)`.
+
+## Documentation Pages
+
+- English Landing: https://lin-community.github.io/mcp/
+- Chinese Landing: https://lin-community.github.io/mcp/zh/
+- Comparison vs TS/Python/Rust MCP SDKs: https://lin-community.github.io/mcp/vs/official-ts-python-rust-mcp/
+- Pure-Lin MCP Server Guide: https://lin-community.github.io/mcp/guides/pure-lin-mcp-server/

@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>mcp vs Official TypeScript, Python &amp; Rust MCP SDKs · Lin Programming Language</title>
+  <meta name="description" content="Honest technical comparison of mcp 0.1.8 for the Lin Programming Language against the official TypeScript, Python, and Rust Model Context Protocol (MCP) SDKs: Sans-IO core, compiled json-schema checks, hard budgets, stdio/HTTP transports, and known trade-offs.">
+  <link rel="canonical" href="https://lin-community.github.io/mcp/vs/official-ts-python-rust-mcp/">
+  <link rel="alternate" hreflang="en" href="https://lin-community.github.io/mcp/vs/official-ts-python-rust-mcp/">
+  <link rel="alternate" hreflang="x-default" href="https://lin-community.github.io/mcp/vs/official-ts-python-rust-mcp/">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="../../llms.txt">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="mcp · Lin Programming Language">
+  <meta property="og:title" content="mcp 0.1.8 vs Official TypeScript, Python &amp; Rust MCP SDKs">
+  <meta property="og:description" content="Compare mcp 0.1.8 (Lin Lang) against official TS, Python, and Rust MCP SDKs on Sans-IO design, schema validation, security defaults, benchmarks, and current limitations.">
+  <meta property="og:url" content="https://lin-community.github.io/mcp/vs/official-ts-python-rust-mcp/">
+  <meta property="og:image" content="https://lin-community.github.io/mcp/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="mcp 0.1.8 vs Official TypeScript, Python &amp; Rust MCP SDKs">
+  <meta name="twitter:description" content="Honest technical comparison of pure-Lin mcp 0.1.8 against the official TypeScript, Python, and Rust MCP SDKs.">
+  <meta name="twitter:image" content="https://lin-community.github.io/mcp/assets/og-card.png">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "mcp 0.1.8 vs Official TypeScript, Python, and Rust MCP SDKs",
+    "description": "Honest technical comparison of mcp 0.1.8 for the Lin Programming Language against official TypeScript, Python, and Rust MCP SDKs.",
+    "url": "https://lin-community.github.io/mcp/vs/official-ts-python-rust-mcp/",
+    "about": {
+      "@type": "SoftwareSourceCode",
+      "name": "mcp",
+      "softwareVersion": "0.1.8",
+      "programmingLanguage": "Lin",
+      "license": "https://www.apache.org/licenses/LICENSE-2.0",
+      "codeRepository": "https://github.com/lin-community/mcp",
+      "url": "https://lin-community.github.io/mcp/"
+    }
+  }
+  </script>
+  <link rel="icon" type="image/svg+xml" href="../../assets/mcp.svg">
+  <script>
+    (() => {
+      const root = document.documentElement;
+      let theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      try {
+        const saved = localStorage.getItem("lin-doc-theme");
+        if (saved === "light" || saved === "dark") theme = saved;
+      } catch {}
+      root.dataset.theme = theme;
+    })();
+  </script>
+  <link rel="stylesheet" href="../../index.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="../../">
+        <img class="brand-logo" src="../../assets/mcp.svg" width="32" height="28" alt="">
+        <span class="brand-word">mcp</span>
+        <span class="brand-ver">v0.1.8</span>
+      </a>
+      <nav class="main-nav" aria-label="Primary">
+        <a href="../../">Home</a>
+        <a href="../../zh/">中文</a>
+        <a href="../../guides/pure-lin-mcp-server/">Server Guide</a>
+        <a href="../../llms.txt">llms.txt</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="subpage-main">
+    <div class="container">
+      <article class="subpage-article">
+        <div class="subpage-crumb">
+          <a href="../../">mcp</a>
+          <span>/</span>
+          <span>Comparison</span>
+        </div>
+        <h1>mcp 0.1.8 vs Official TypeScript, Python &amp; Rust MCP SDKs</h1>
+        <p class="subpage-lead">
+          <strong>mcp 0.1.8</strong> is the pure-Lin Model Context Protocol SDK for the <strong>Lin Programming Language</strong>.
+          It focuses on a strict Sans-IO JSON-RPC 2.0 core, compiled pre-handler schema validation, explicit hard budgets,
+          and zero-FFI native deployment. Below is an honest comparison against the official TypeScript, Python, and Rust MCP SDKs.
+        </p>
+
+        <h2>Side-by-Side Architecture Matrix</h2>
+        <div class="subpage-table-wrap">
+          <table class="subpage-table">
+            <thead>
+              <tr>
+                <th>Dimension</th>
+                <th>mcp 0.1.8 (Lin Lang)</th>
+                <th>Official TypeScript SDK</th>
+                <th>Official Python SDK</th>
+                <th>Official Rust SDK (<code>rmcp</code>)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Runtime &amp; Footprint</strong></td>
+                <td>Native compiled Lin binary; <strong>0 FFI, 0 unsafe</strong>; only 2 registry deps (<code>json-schema</code>, <code>smart-http</code>)</td>
+                <td>Node.js / Bun / Deno runtime; npm dependency tree (Zod, Express/Hono, etc.)</td>
+                <td>CPython runtime; Starlette / Uvicorn / Pydantic ecosystem</td>
+                <td>Native compiled Rust binary; Tokio async runtime + Serde + Schemars</td>
+              </tr>
+              <tr>
+                <td><strong>Protocol Architecture</strong></td>
+                <td><strong>Sans-IO core</strong> (<code>HandleMessage(raw) -&gt; ?String</code>); testable in-memory with zero sockets or pipes</td>
+                <td>Async transport-coupled classes (<code>Server</code> + <code>Transport</code>)</td>
+                <td>Asyncio / AnyIO stream-driven server &amp; client sessions</td>
+                <td>Tokio async traits (<code>Service</code> / <code>Transport</code>)</td>
+              </tr>
+              <tr>
+                <td><strong>Tool Schema Validation</strong></td>
+                <td>Built-in compiled <code>lin-community/json-schema</code> guard runs before every <code>tools/call</code> handler; invalid input returns <code>-32602</code></td>
+                <td>Zod schema validation integrated with handler registration</td>
+                <td>Pydantic model validation for tool parameters</td>
+                <td>Compile-time Serde deserialization + <code>schemars</code> JSON Schema export</td>
+              </tr>
+              <tr>
+                <td><strong>Hard Resource Budgets</strong></td>
+                <td>Built-in <code>McpLimits</code> defaults: <code>4 MiB</code> raw message pre-parse cap, <code>256</code> tools, <code>512</code> resources, <code>256</code> prompts, <code>256</code> pending client requests</td>
+                <td>Configured externally at HTTP framework / middleware layer</td>
+                <td>Configured externally at ASGI server / middleware layer</td>
+                <td>Configured per transport / Tower middleware layer</td>
+              </tr>
+              <tr>
+                <td><strong>DNS-Rebinding Defense</strong></td>
+                <td>Built into <code>HttpAdapter</code> &amp; <code>SmartMcpHttpAdapter</code>: loopback-only <code>Origin</code> or explicit <code>allowedOrigins</code>; rejects <code>Origin: null</code> &amp; external origins with <code>403</code></td>
+                <td>Supported via host/origin middleware configuration</td>
+                <td>Supported via transport security settings</td>
+                <td>Configured via HTTP router / Tower middleware</td>
+              </tr>
+              <tr>
+                <td><strong>MCP Surface Coverage</strong></td>
+                <td>Focused core: <code>2025-03-26</code> &amp; <code>2025-06-18</code>, <code>initialize</code>, <code>ping</code>, <code>tools/*</code>, text <code>resources/*</code>, text <code>prompts/*</code></td>
+                <td>Broadest reference spec coverage (sessions, OAuth, sampling, roots, subscriptions, completions)</td>
+                <td>Broad spec coverage (FastMCP, sessions, OAuth, sampling, roots, binary blobs)</td>
+                <td>Broad spec coverage with Rust procedural macros (<code>#[tool]</code>) and async streams</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>Where <code>mcp 0.1.8</code> Shines</h2>
+        <ul>
+          <li><strong>Zero-dependency-hell single binary:</strong> Pure Lin with zero C FFI and zero <code>unsafe</code> blocks. No Node.js, Python virtualenv, or OpenSSL system libraries required to ship an MCP server.</li>
+          <li><strong>True Sans-IO determinism:</strong> Drive <code>McpServer.HandleMessage</code> and <code>McpClient.HandleMessage</code> directly with plain strings in unit tests, fuzzers, or custom transports — and keep <code>stdio</code> / HTTP isolated behind <code>@file:When</code> target gates.</li>
+          <li><strong>Security-by-default wire parser:</strong> Rejects duplicate JSON keys and trailing garbage (<code>-32700</code>), caps raw payload bytes before parsing (<code>4 MiB</code> / HTTP <code>413</code>), hides internal panics by default (<code>exposeInternalErrors = false</code>), and enforces loopback <code>Origin</code> checks (<code>403</code>).</li>
+          <li><strong>Verified microsecond latency:</strong> On Lin <code>0.22.0</code> (<code>aarch64-macos</code>, <code>--opt speed</code>), <code>BenchDispatchPing</code> measures <code>3.1 us</code>, <code>BenchSmartMcpHttpAdapterServeHttp</code> measures <code>4.3 us</code>, and <code>BenchToolCallWithSchemaCheck</code> (full parse + compiled schema check + handler + encode) measures <code>7.2 us</code>.</li>
+        </ul>
+
+        <h2>Honest Trade-Offs &amp; Current Limitations</h2>
+        <div class="subpage-callout">
+          <strong>Choose an official SDK when you need these features today:</strong>
+          <code>mcp 0.1.8</code> intentionally keeps its scope tight and does not yet implement everything in the broader MCP specification.
+        </div>
+        <ul>
+          <li><strong>Single-session per server instance:</strong> No <code>Mcp-Session-Id</code> management, no server-initiated SSE push streams, and no <code>GET</code> SSE stream (<code>GET</code> returns <code>405</code>). Streamable HTTP replies are single-shot JSON or one SSE event per response message.</li>
+          <li><strong>Text-oriented resources &amp; prompts:</strong> <code>resources/read</code> emits text content blocks and <code>prompts/get</code> emits text messages (<code>user</code> / <code>assistant</code>). Binary blobs, images, audio, and embedded resources are not modeled.</li>
+          <li><strong>No subscriptions, sampling, roots, or OAuth2 hosting:</strong> <code>resources/subscribe</code>, <code>resources/templates/list</code>, <code>logging/*</code>, <code>sampling/*</code>, <code>roots/*</code>, <code>completion/*</code>, and OAuth2 flows are out of scope (capabilities advertise <code>listChanged: false</code> and <code>subscribe: false</code>).</li>
+          <li><strong>Non-reentrant server mutex:</strong> <code>McpServer</code> holds <code>McpLock</code> while invoking handlers; handlers must not call back into the same <code>McpServer</code> instance.</li>
+        </ul>
+
+        <h2>Next Steps</h2>
+        <p>
+          Ready to build a pure-Lin MCP server? Follow the <a href="../../guides/pure-lin-mcp-server/">Pure-Lin MCP Server Guide</a>
+          or return to the <a href="../../">mcp 0.1.8 home page</a> to try the interactive JSON-RPC 2.0 Tool &amp; Capability Builder.
+        </p>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a class="footer-brand" href="../../">
+        <img src="../../assets/mcp.svg" alt="" width="24" height="21">
+        <div>
+          <strong>mcp 0.1.8</strong>
+          <span>Pure Lin &middot; Apache-2.0 &middot; Lin &ge; 0.22.0</span>
+        </div>
+      </a>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="../../">Home</a>
+        <a href="../../zh/">中文</a>
+        <a href="../../guides/pure-lin-mcp-server/">Server Guide</a>
+        <a href="../../llms.txt">llms.txt</a>
+        <a href="https://lin-community.github.io/grove/" target="_blank" rel="noopener noreferrer">Grove</a>
+        <a href="https://lin-community.github.io/arbor/" target="_blank" rel="noopener noreferrer">Arbor</a>
+        <a href="https://lin-community.github.io/acorn/" target="_blank" rel="noopener noreferrer">Acorn</a>
+        <a href="https://github.com/linlang-dev/lin" target="_blank" rel="noopener noreferrer">Lin Language</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

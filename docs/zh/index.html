@@ -1,0 +1,682 @@
+<!doctype html>
+<html lang="zh-CN" data-base="../" data-default-lang="zh">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>mcp 0.1.8 · 面向 Lin 编程语言的纯 Lin Model Context Protocol (MCP) SDK</title>
+  <meta name="description" content="面向 Lin 编程语言（Lin Programming Language / Lin Lang）的纯 Lin MCP SDK（v0.1.8，零 FFI，零 unsafe）：Sans-IO JSON-RPC 2.0 协议核、McpServer/McpClient、有界 stdio 分帧、Streamable HTTP/SSE 适配器、json-schema 严格校验与 HTTP Origin 防 DNS rebinding。">
+  <link rel="canonical" href="https://lin-community.github.io/mcp/zh/">
+  <link rel="alternate" hreflang="en" href="https://lin-community.github.io/mcp/">
+  <link rel="alternate" hreflang="zh-CN" href="https://lin-community.github.io/mcp/zh/">
+  <link rel="alternate" hreflang="x-default" href="https://lin-community.github.io/mcp/">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="../llms.txt">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="mcp · Lin 编程语言">
+  <meta property="og:title" content="mcp 0.1.8 · 面向 Lin 编程语言的纯 Lin MCP SDK">
+  <meta property="og:description" content="Sans-IO JSON-RPC 2.0 协议核、McpServer/McpClient、兼容 MCP 2025-03-26 与 2025-06-18、Schema 强校验工具（7.2 us）、有界 stdio 与 Streamable HTTP/SSE（SmartMcpHttpAdapter 4.3 us）。">
+  <meta property="og:url" content="https://lin-community.github.io/mcp/zh/">
+  <meta property="og:image" content="https://lin-community.github.io/mcp/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="mcp 0.1.8 · 面向 Lin 编程语言的纯 Lin MCP SDK">
+  <meta name="twitter:description" content="纯 Lin MCP SDK：Sans-IO JSON-RPC 2.0、Schema 强校验工具、有界 stdio、Streamable HTTP/SSE 与防 DNS rebinding。">
+  <meta name="twitter:image" content="https://lin-community.github.io/mcp/assets/og-card.png">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareSourceCode",
+    "name": "mcp",
+    "alternateName": "mcp for Lin Programming Language",
+    "inLanguage": "zh-CN",
+    "programmingLanguage": "Lin",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0",
+    "softwareVersion": "0.1.8",
+    "codeRepository": "https://github.com/lin-community/mcp",
+    "url": "https://lin-community.github.io/mcp/zh/",
+    "description": "面向 Lin 编程语言的纯 Lin MCP SDK：Sans-IO JSON-RPC 2.0、Server/Client、stdio/HTTP-SSE 与严格 schema 校验。"
+  }
+  </script>
+  <link rel="icon" type="image/svg+xml" href="../assets/mcp.svg">
+  <link rel="preload" href="../assets/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const params = new URLSearchParams(location.search);
+      const qTheme = params.get("theme");
+      let theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      try {
+        const saved = localStorage.getItem("lin-doc-theme");
+        if (saved === "light" || saved === "dark") theme = saved;
+      } catch {}
+      if (qTheme === "light" || qTheme === "dark") theme = qTheme;
+      root.dataset.theme = theme;
+    })();
+  </script>
+  <link rel="stylesheet" href="../index.css">
+</head>
+<body>
+  <svg hidden aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-copy" viewBox="0 0 24 24"><path d="M9 10a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H10a1 1 0 0 1-1-1ZM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></symbol>
+    <symbol id="i-tick" viewBox="0 0 24 24"><path d="m4 12 5 5 11-11"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5"/></symbol>
+    <symbol id="i-lang" viewBox="0 0 24 24"><path d="M3 5h11M8 3v2m4 0C11 10 8 13 3 15m2-7c1 2.5 4 5 6.5 6M12 21l4.5-11 4.5 11m-7-4h5"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M7 17 17 7M8 7h9v9"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 9 4v5q0 6-9 10-9-4-9-10V7Zm-4 9 3 3 5-6"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 3 14h7l-1 8 10-12h-7Z"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5Zm-9 9 9 5 9-5m-18 4 9 5 9-5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6m8 14h8"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18-3-3.5-3-14.5 0-18Z"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6C10 4.5 6 4 2 5v14c4-1 8-.5 10 1 2-1.5 6-2 10-1V5c-4-1-8-.5-10 1Zm0 0v14"/></symbol>
+  </svg>
+
+  <a class="skip" href="#builder">跳转到正文</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top">
+        <img class="brand-logo" src="../assets/mcp.svg" width="32" height="28" alt="">
+        <span class="brand-word">mcp</span>
+        <span class="brand-ver">v0.1.8</span>
+      </a>
+      <nav class="main-nav" id="mainNav" aria-label="主导航">
+        <a href="#builder">协议构建器</a>
+        <a href="#architecture">核心架构</a>
+        <a href="#security">安全规则</a>
+        <a href="#benchmarks">性能基线</a>
+        <a href="../guides/pure-lin-mcp-server/">实战指南</a>
+        <a href="../vs/official-ts-python-rust-mcp/">对比评估</a>
+        <a href="../llms.txt">llms.txt</a>
+      </nav>
+      <div class="header-actions">
+        <a class="lang-btn" href="../" aria-label="Switch to English">
+          <svg class="icon" aria-hidden="true"><use href="#i-lang"></use></svg>
+          <span>EN</span>
+        </a>
+        <button class="icon-btn" id="themeBtn" type="button" aria-label="切换深浅主题">
+          <svg class="icon icon-moon" aria-hidden="true"><use href="#i-moon"></use></svg>
+          <svg class="icon icon-sun" aria-hidden="true"><use href="#i-sun"></use></svg>
+        </button>
+        <a class="icon-btn github-btn" href="https://github.com/lin-community/mcp" target="_blank" rel="noopener noreferrer" aria-label="GitHub 仓库" title="GitHub">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/>
+          </svg>
+        </a>
+        <button class="icon-btn menu-btn" id="menuBtn" type="button" aria-label="展开导航菜单" aria-expanded="false" aria-controls="mainNav">
+          <svg class="icon icon-menu" aria-hidden="true"><use href="#i-menu"></use></svg>
+          <svg class="icon icon-close" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- HERO -->
+    <section class="hero" aria-labelledby="heroTitle">
+      <div class="hero-backdrop" aria-hidden="true">
+        <div class="hero-grid"></div>
+        <div class="hero-aura"></div>
+        <div class="hero-rail"></div>
+      </div>
+
+      <div class="container hero-inner">
+        <div class="hero-copy">
+          <div class="badge-row">
+            <span class="pill pill-pure">
+              <span class="pulse-dot" aria-hidden="true"></span>
+              <span>v0.1.8 &middot; 纯 Lin &middot; 零 FFI &middot; 零 unsafe</span>
+            </span>
+            <span class="pill">Lin &ge; 0.22.0 &middot; Apache-2.0</span>
+          </div>
+
+          <h1 id="heroTitle">纯 Lin Model Context Protocol（MCP）SDK。</h1>
+
+          <p class="hero-lead">
+            面向 <strong>Lin 编程语言（Lin Programming Language）</strong> 的 Sans-IO JSON-RPC 2.0 协议核、<code>McpServer</code> / <code>McpClient</code>、有界 <code>stdio</code> 分帧与 Streamable HTTP / SSE 适配器：调用工具前强制通过 <code>json-schema</code> 严格校验参数，并内置 HTTP <code>Origin</code> 防 DNS rebinding 保护。
+          </p>
+
+          <div class="hero-actions">
+            <a class="btn primary" href="#builder">
+              <svg class="icon" aria-hidden="true"><use href="#i-code"></use></svg>
+              <span>工具与能力构建器</span>
+            </a>
+            <a class="btn secondary-lg" href="../guides/pure-lin-mcp-server/">
+              <svg class="icon" aria-hidden="true"><use href="#i-book"></use></svg>
+              <span>服务端实战指南</span>
+            </a>
+            <button class="cmd-chip" type="button" data-copy="mcp = { pkg = &quot;lin-community/mcp&quot;, version = &quot;0.1.8&quot; }" aria-label="复制 lin.toml 依赖声明">
+              <span class="prompt">+</span>
+              <code>lin-community/mcp@0.1.8</code>
+              <span class="cmd-copy-state" aria-hidden="true">
+                <svg class="icon icon-copy"><use href="#i-copy"></use></svg>
+                <svg class="icon icon-tick"><use href="#i-tick"></use></svg>
+              </span>
+            </button>
+          </div>
+
+          <div class="kpi-strip" aria-label="实测性能与协议指标">
+            <div class="kpi-pill">
+              <strong class="kpi-num kpi-cyan">3.1 us</strong>
+              <span class="kpi-label">Ping 分发（9 allocs）</span>
+            </div>
+            <div class="kpi-pill">
+              <strong class="kpi-num kpi-teal">7.2 us</strong>
+              <span class="kpi-label">含 Schema 校验工具调用</span>
+            </div>
+            <div class="kpi-pill">
+              <strong class="kpi-num kpi-emerald">4.3 us</strong>
+              <span class="kpi-label">SmartMcpHttpAdapter</span>
+            </div>
+            <div class="kpi-pill">
+              <strong class="kpi-num kpi-amber">4 MiB</strong>
+              <span class="kpi-label">解析前硬报文上限</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-preview">
+          <div class="code-window hero-code-card">
+            <div class="window-head">
+              <div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+              <div class="window-tabs" role="tablist" aria-label="真实 mcp 代码示例">
+                <button type="button" class="win-tab active" role="tab" aria-selected="true" data-hero-tab="quickstart">快速开始</button>
+                <button type="button" class="win-tab" role="tab" aria-selected="false" data-hero-tab="stdio">stdio</button>
+                <button type="button" class="win-tab" role="tab" aria-selected="false" data-hero-tab="http">HTTP / SSE</button>
+                <button type="button" class="win-tab" role="tab" aria-selected="false" data-hero-tab="smart">Smart HTTP</button>
+              </div>
+              <button class="copy-btn" id="heroCopyBtn" type="button">
+                <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"></use></svg>
+                <svg class="icon icon-tick" aria-hidden="true"><use href="#i-tick"></use></svg>
+                <span>复制</span>
+              </button>
+            </div>
+            <pre class="code-body" id="heroCode" tabindex="0"><code></code></pre>
+            <div class="window-foot">
+              <span class="foot-tag" id="heroFootTag">Sans-IO 内存握手 + Schema 校验</span>
+              <a class="foot-link" href="../guides/pure-lin-mcp-server/">
+                <span>完整教程</span>
+                <svg class="icon" aria-hidden="true"><use href="#i-arrow"></use></svg>
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- INTERACTIVE BUILDER -->
+    <section id="builder" class="section alternate" aria-labelledby="builderTitle">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">交互式协议构建器</span>
+            <h2 id="builderTitle">MCP JSON-RPC 2.0 工具与能力构建器</h2>
+            <p class="section-sub">切换传输适配器、MCP 协议版本与服务端能力，实时预览真实 <code>mcp 0.1.8</code> 服务端装配代码与对应 JSON-RPC 2.0 报文交互。</p>
+          </div>
+          <span class="pill pill-pure">兼容 MCP 2025-03-26 / 2025-06-18</span>
+        </div>
+
+        <div class="builder-layout">
+          <div class="builder-controls">
+            <div class="control-card">
+              <div>
+                <div class="group-label">1. 选择传输层适配器</div>
+                <div class="seg-row" role="group" aria-label="传输方式">
+                  <button type="button" class="seg-btn active" data-transport="stdio" aria-pressed="true">
+                    <strong>stdio</strong>
+                    <span>StdioFramer 与 ServeStdio</span>
+                  </button>
+                  <button type="button" class="seg-btn" data-transport="http" aria-pressed="false">
+                    <strong>HttpAdapter</strong>
+                    <span>std.http / grove.web</span>
+                  </button>
+                  <button type="button" class="seg-btn" data-transport="smart" aria-pressed="false">
+                    <strong>SmartMcpHttp</strong>
+                    <span>smart-http ^0.2.0</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div class="group-label">2. 协商的 MCP 协议版本</div>
+                <div class="seg-row two" role="group" aria-label="协议版本">
+                  <button type="button" class="seg-btn active" data-proto="2025-06-18" aria-pressed="true">
+                    <strong>2025-06-18</strong>
+                    <span>默认最新协议版本</span>
+                  </button>
+                  <button type="button" class="seg-btn" data-proto="2025-03-26" aria-pressed="false">
+                    <strong>2025-03-26</strong>
+                    <span>客户端请求时原样回显</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div class="group-label">3. 注册服务端能力</div>
+                <div class="cap-toggles" role="group" aria-label="服务端能力">
+                  <button type="button" class="cap-toggle active" data-cap="tools" aria-pressed="true">
+                    <div>
+                      <strong>Tools（Schema 强校验工具）</strong>
+                      <small>tools/list &middot; tools/call &middot; 预编译 json-schema</small>
+                    </div>
+                    <span class="cap-state">ON</span>
+                  </button>
+                  <button type="button" class="cap-toggle active" data-cap="resources" aria-pressed="true">
+                    <div>
+                      <strong>Resources（文本资源）</strong>
+                      <small>resources/list &middot; resources/read</small>
+                    </div>
+                    <span class="cap-state">ON</span>
+                  </button>
+                  <button type="button" class="cap-toggle" data-cap="prompts" aria-pressed="false">
+                    <div>
+                      <strong>Prompts（带参提示模板）</strong>
+                      <small>prompts/list &middot; prompts/get</small>
+                    </div>
+                    <span class="cap-state">OFF</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div class="group-label">4. 报文交互预览</div>
+                <div class="wire-pills" role="group" aria-label="JSON-RPC 报文预览">
+                  <button type="button" class="wire-pill active" data-wire="init" aria-pressed="true">initialize 握手</button>
+                  <button type="button" class="wire-pill" data-wire="tool_ok" aria-pressed="false">tools/call 正常</button>
+                  <button type="button" class="wire-pill" data-wire="tool_err" aria-pressed="false">tools/call 拦截 -32602</button>
+                  <button type="button" class="wire-pill" data-wire="resource" aria-pressed="false">resources/read</button>
+                  <button type="button" class="wire-pill" data-wire="prompt" aria-pressed="false">prompts/get</button>
+                  <button type="button" class="wire-pill" data-wire="origin_403" aria-pressed="false">Origin 403</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="builder-output">
+            <div class="code-window compact">
+              <div class="window-head">
+                <div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+                <span class="window-title" id="builderServerTitle">examples/stdio_server.lin</span>
+                <span class="window-pill">Lin &ge; 0.22.0</span>
+                <button class="copy-btn" id="copyServerBtn" type="button">
+                  <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"></use></svg>
+                  <svg class="icon icon-tick" aria-hidden="true"><use href="#i-tick"></use></svg>
+                  <span>复制</span>
+                </button>
+              </div>
+              <pre class="code-body" id="builderServerCode" tabindex="0"><code></code></pre>
+            </div>
+
+            <div class="code-window compact">
+              <div class="window-head">
+                <span class="window-title" id="builderRpcTitle">NDJSON stdio 报文</span>
+                <button class="copy-btn" id="copyRpcBtn" type="button">
+                  <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"></use></svg>
+                  <svg class="icon icon-tick" aria-hidden="true"><use href="#i-tick"></use></svg>
+                  <span>复制</span>
+                </button>
+              </div>
+              <pre class="code-body" id="builderRpcCode" tabindex="0"><code></code></pre>
+            </div>
+
+            <div class="summary-strip" id="builderSummary"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ARCHITECTURE -->
+    <section id="architecture" class="section" aria-labelledby="archTitle">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">核心架构</span>
+            <h2 id="archTitle">Sans-IO 协议核与有界传输层</h2>
+            <p class="section-sub">JSON-RPC 2.0 协议编解码、会话状态机以及 <code>McpServer</code> / <code>McpClient</code> 完全与底层 I/O 解耦，进程和网络适配器通过 <code>@file:When</code> 按编译目标条件启用。</p>
+          </div>
+        </div>
+
+        <div class="cards-grid">
+          <article class="feature-card">
+            <div class="card-top">
+              <div class="icon-badge"><svg class="icon"><use href="#i-layers"></use></svg></div>
+              <span class="card-metric">Sans-IO 核</span>
+            </div>
+            <h3>严格 JSON-RPC 2.0 编解码</h3>
+            <p>基于 <code>std.json.{Value, ParseConfig}</code> 拒绝重复键与尾随垃圾；支持单条与批量消息、notification 不回包语义，并在解析前按 <code>maxMessageBytes</code> 门控。</p>
+            <div class="card-tags">
+              <span class="feat-tag">ParseDocument</span>
+              <span class="feat-tag">EncodeBatchResponses</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-top">
+              <div class="icon-badge teal"><svg class="icon"><use href="#i-shield"></use></svg></div>
+              <span class="card-metric">7.2 us</span>
+            </div>
+            <h3>预编译 <code>json-schema</code> 门卫</h3>
+            <p><code>RegisterTool</code> 使用 <code>lin-community/json-schema</code> 编译每个 <code>inputSchema</code>。非法 <code>tools/call</code> 参数直接返回 <code>-32602</code>，handler 永不执行。</p>
+            <div class="card-tags">
+              <span class="feat-tag">RegisterTool</span>
+              <span class="feat-tag">Draft 2020-12 子集</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-top">
+              <div class="icon-badge emerald"><svg class="icon"><use href="#i-terminal"></use></svg></div>
+              <span class="card-metric">HAS_PROCESS</span>
+            </div>
+            <h3>有界 <code>stdio</code> 传输</h3>
+            <p><code>StdioFramer</code> 对行分隔 UTF-8 JSON 分帧，<code>LimitExceeded</code>（<code>-32600</code>）与 <code>InvalidUtf8</code>（<code>-32700</code>）按行恢复；<code>ServeStdio</code> 绝不向 stdout 打印调试日志。</p>
+            <div class="card-tags">
+              <span class="feat-tag">StdioFramer</span>
+              <span class="feat-tag">ServeStdio</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-top">
+              <div class="icon-badge"><svg class="icon"><use href="#i-globe"></use></svg></div>
+              <span class="card-metric">HAS_NET</span>
+            </div>
+            <h3>Streamable HTTP / SSE 适配器</h3>
+            <p>提供框架无关 <code>HttpAdapter.Handle</code>、直连 <code>std.http.Server</code> 的 <code>HandleStd</code>，以及基于 <code>smart-http ^0.2.0</code> 的 <code>SmartMcpHttpAdapter</code>（中位数 4.3 us）。</p>
+            <div class="card-tags">
+              <span class="feat-tag">HttpAdapter</span>
+              <span class="feat-tag">SmartMcpHttpAdapter</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-top">
+              <div class="icon-badge amber"><svg class="icon"><use href="#i-lock"></use></svg></div>
+              <span class="card-metric">HTTP 403</span>
+            </div>
+            <h3>Origin 防 DNS rebinding</h3>
+            <p>携带 <code>Origin</code> 请求头时仅放行回环地址（<code>localhost</code>、<code>127.0.0.1</code>、<code>[::1]</code> 任意端口）或显式 <code>allowedOrigins</code>，<code>Origin: null</code> 与外部来源一律 <code>403</code>。</p>
+            <div class="card-tags">
+              <span class="feat-tag">IsLoopbackOrigin</span>
+              <span class="feat-tag">IsOriginAllowed</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-top">
+              <div class="icon-badge teal"><svg class="icon"><use href="#i-bolt"></use></svg></div>
+              <span class="card-metric">--race 压测通过</span>
+            </div>
+            <h3><code>McpClient</code> 与 <code>McpLock</code></h3>
+            <p>完整 Sans-IO 客户端请求构造器与类型化 <code>id</code> 关联；服务端注册表与客户端 pending 表由无竞争 CAS + FIFO <code>McpLock</code> 保护，覆盖 4 协程 &times; 250 次竞态压测。</p>
+            <div class="card-tags">
+              <span class="feat-tag">McpClient</span>
+              <span class="feat-tag">McpLock</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECURITY & BUDGETS -->
+    <section id="security" class="section alternate" aria-labelledby="secTitle">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">协议与安全规则</span>
+            <h2 id="secTitle">方法行为、错误码与硬预算</h2>
+            <p class="section-sub">所有协议边界、注册预算与 HTTP 状态码均在业务 handler 执行前统一强校验。</p>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="table-card">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th scope="col">方法 / 规则</th>
+                    <th scope="col">强制行为</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>initialize</code></td>
+                    <td>必须提供 <code>protocolVersion</code>；回显 <code>2025-03-26</code> / <code>2025-06-18</code>，未知版本回落至 <code>2025-06-18</code>；重复 initialize 返回 <code>-32600</code>。</td>
+                  </tr>
+                  <tr>
+                    <td><code>notifications/initialized</code></td>
+                    <td>仅允许 notification，状态从 <code>InitReceived &rarr; Ready</code> 且不回包；作为 request 发送返回 <code>-32600</code>。</td>
+                  </tr>
+                  <tr>
+                    <td><code>ping</code></td>
+                    <td>初始化前后均可调用，返回 <code>{}</code>。</td>
+                  </tr>
+                  <tr>
+                    <td><code>Ready</code> 前的业务方法</td>
+                    <td>收到 <code>notifications/initialized</code> 之前，<code>tools/*</code>、<code>resources/*</code>、<code>prompts/*</code> 统一返回 <code>-32600</code>。</td>
+                  </tr>
+                  <tr>
+                    <td><code>tools/call</code></td>
+                    <td>未知工具或 schema 校验失败返回 <code>-32602</code> 且不执行 handler；内部错误与 panic 默认隐藏细节并返回 <code>-32603</code>。</td>
+                  </tr>
+                  <tr>
+                    <td>畸形或超限报文</td>
+                    <td>重复键与尾随垃圾返回 <code>-32700</code>（<code>id: null</code>）；超限报文返回 <code>-32600</code> 且 <code>data.kind = "LimitExceeded"</code>（HTTP <code>413</code>）。</td>
+                  </tr>
+                  <tr>
+                    <td>HTTP 状态码</td>
+                    <td><code>403</code> 非法 Origin、<code>404</code> 路径、<code>405</code> 方法（含 <code>GET</code>）、<code>413</code> 超限、<code>415</code> Content-Type、<code>202</code> 纯 notification、<code>200</code> JSON 或 SSE。</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <aside class="limits-box" aria-label="McpLimits 默认预算">
+            <h3><code>McpLimits.Default()</code></h3>
+            <div class="limit-list">
+              <div class="limit-row">
+                <div><code>maxMessageBytes</code><br><small>JSON 解析、HTTP 请求体、stdio 分帧与客户端编码前</small></div>
+                <strong>4,194,304 (4 MiB)</strong>
+              </div>
+              <div class="limit-row">
+                <div><code>maxTools</code><br><small>RegisterTool 编译 schema 之前</small></div>
+                <strong>256</strong>
+              </div>
+              <div class="limit-row">
+                <div><code>maxResources</code><br><small>RegisterResource 时检查</small></div>
+                <strong>512</strong>
+              </div>
+              <div class="limit-row">
+                <div><code>maxPrompts</code><br><small>RegisterPrompt 时检查</small></div>
+                <strong>256</strong>
+              </div>
+              <div class="limit-row">
+                <div><code>maxPendingRequests</code><br><small>McpClient.Request 添加 pending 前</small></div>
+                <strong>256</strong>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- BENCHMARKS -->
+    <section id="benchmarks" class="section" aria-labelledby="benchTitle">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">实测性能基线</span>
+            <h2 id="benchTitle">Lin 0.22.0 实测数据（不跳过任何校验）</h2>
+            <p class="section-sub">在官方 <strong>Lin 0.22.0</strong>（<code>aarch64-macos</code>，<code>lin bench --opt speed --time 100ms --samples 3</code>，<code>mcp@0.1.8</code> + <code>json-schema@0.1.7</code> + <code>smart-http@0.2.4</code>）下如实测量，每条路径均保留完整大小限制、严格 JSON 解析、会话门控与 schema 校验。</p>
+          </div>
+        </div>
+
+        <div class="bench-kpi-grid">
+          <div class="bench-kpi">
+            <code>BenchDispatchPing</code>
+            <strong>3.1 <small>us</small></strong>
+            <span>1.2 KB &middot; 9 allocs/op</span>
+          </div>
+          <div class="bench-kpi">
+            <code>SmartMcpHttpAdapter</code>
+            <strong>4.3 <small>us</small></strong>
+            <span>1.2 KB &middot; 10 allocs/op</span>
+          </div>
+          <div class="bench-kpi">
+            <code>BenchToolsList64</code>
+            <strong>5.2 <small>us</small></strong>
+            <span>13.6 KB &middot; 9 allocs/op</span>
+          </div>
+          <div class="bench-kpi">
+            <code>ToolCall + Schema</code>
+            <strong>7.2 <small>us</small></strong>
+            <span>2.9 KB &middot; 22 allocs/op</span>
+          </div>
+          <div class="bench-kpi">
+            <code>JsonRpcRoundTrip</code>
+            <strong>15.0 <small>us</small></strong>
+            <span>6.1 MB/s &middot; 7.0 KB &middot; 44 allocs</span>
+          </div>
+        </div>
+
+        <div class="table-card">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">基准用例</th>
+                  <th scope="col" class="num">中位数</th>
+                  <th scope="col" class="num">吞吐</th>
+                  <th scope="col" class="num">B/op</th>
+                  <th scope="col" class="num">allocs/op</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>BenchDispatchPing</code></td>
+                  <td class="num good">3.1 us</td>
+                  <td class="num">&mdash;</td>
+                  <td class="num">1.2 KB</td>
+                  <td class="num">9</td>
+                </tr>
+                <tr>
+                  <td><code>BenchToolCallWithSchemaCheck</code></td>
+                  <td class="num good">7.2 us</td>
+                  <td class="num">&mdash;</td>
+                  <td class="num">2.9 KB</td>
+                  <td class="num">22</td>
+                </tr>
+                <tr>
+                  <td><code>BenchToolsList64</code></td>
+                  <td class="num good">5.2 us</td>
+                  <td class="num">&mdash;</td>
+                  <td class="num">13.6 KB</td>
+                  <td class="num">9</td>
+                </tr>
+                <tr>
+                  <td><code>BenchJsonRpcRoundTrip</code></td>
+                  <td class="num good">15.0 us</td>
+                  <td class="num">6.1 MB/s</td>
+                  <td class="num">7.0 KB</td>
+                  <td class="num">44</td>
+                </tr>
+                <tr>
+                  <td><code>BenchSmartMcpHttpAdapterServeHttp</code></td>
+                  <td class="num good">4.3 us</td>
+                  <td class="num">&mdash;</td>
+                  <td class="num">1.2 KB</td>
+                  <td class="num">10</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="bench-note">
+            本地复现：<code>lin bench --opt speed --time 100ms --samples 3 .</code> &mdash; 每个基准在计时循环内轮转 8 组确定性样本，并通过 <code>b.Keep</code> 消费响应长度。
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- RESOURCES -->
+    <section id="resources" class="section alternate" aria-labelledby="resTitle">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">实战与生态</span>
+            <h2 id="resTitle">面向人类开发者与编程智能体</h2>
+          </div>
+        </div>
+
+        <div class="resources-grid">
+          <article class="resource-card">
+            <div class="icon-badge"><svg class="icon"><use href="#i-book"></use></svg></div>
+            <h3>纯 Lin MCP 服务端实战指南</h3>
+            <p>一步步构建内存测试、<code>examples/stdio_server.lin</code>、<code>std.http.Server</code> 与 <code>SmartMcpHttpAdapter</code> 服务。</p>
+            <div class="resource-actions">
+              <a class="text-link" href="../guides/pure-lin-mcp-server/"><span>阅读指南</span><svg class="icon" aria-hidden="true"><use href="#i-arrow"></use></svg></a>
+            </div>
+          </article>
+
+          <article class="resource-card">
+            <div class="icon-badge teal"><svg class="icon"><use href="#i-layers"></use></svg></div>
+            <h3>对比官方 TS / Python / Rust SDK</h3>
+            <p>客观对比 <code>mcp 0.1.8</code> 与官方 TypeScript、Python 及 Rust MCP SDK 的架构取舍与已知限制。</p>
+            <div class="resource-actions">
+              <a class="text-link" href="../vs/official-ts-python-rust-mcp/"><span>查看对比</span><svg class="icon" aria-hidden="true"><use href="#i-arrow"></use></svg></a>
+            </div>
+          </article>
+
+          <article class="resource-card">
+            <div class="icon-badge emerald"><svg class="icon"><use href="#i-code"></use></svg></div>
+            <h3>llms.txt 与 Lin 森林生态</h3>
+            <p>面向 AI 编程助手的 <code>mcp 0.1.8</code> 精简索引，涵盖公开 API、预算上限与 Lin 语法要点。</p>
+            <div class="resource-actions">
+              <a class="text-link" href="../llms.txt"><span>打开 llms.txt</span><svg class="icon" aria-hidden="true"><use href="#i-arrow"></use></svg></a>
+              <button class="copy-btn-light" type="button" data-copy="https://lin-community.github.io/mcp/llms.txt">
+                <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"></use></svg>
+                <svg class="icon icon-tick" aria-hidden="true"><use href="#i-tick"></use></svg>
+                <span>复制链接</span>
+              </button>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a class="footer-brand" href="#top">
+        <img src="../assets/mcp.svg" alt="" width="24" height="21">
+        <div>
+          <strong>mcp 0.1.8</strong>
+          <span>纯 Lin &middot; 零 FFI &middot; 零 unsafe &middot; Apache-2.0 &middot; Lin &ge; 0.22.0</span>
+        </div>
+      </a>
+      <nav class="footer-links" aria-label="页脚链接">
+        <a href="../">English</a>
+        <a href="../vs/official-ts-python-rust-mcp/">对比 TS / Python / Rust</a>
+        <a href="../guides/pure-lin-mcp-server/">服务端实战指南</a>
+        <a href="../llms.txt">llms.txt</a>
+        <a href="https://lin-community.github.io/grove/" target="_blank" rel="noopener noreferrer">Grove</a>
+        <a href="https://lin-community.github.io/arbor/" target="_blank" rel="noopener noreferrer">Arbor</a>
+        <a href="https://lin-community.github.io/acorn/" target="_blank" rel="noopener noreferrer">Acorn</a>
+        <a href="https://github.com/linlang-dev/lin" target="_blank" rel="noopener noreferrer">Lin 语言</a>
+        <a href="https://github.com/lin-community/mcp" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="../index.js"></script>
+</body>
+</html>
