@@ -14,9 +14,9 @@ registry = "https://linlang-dev.github.io/packages"
 name = "bytes"
 git = "https://github.com/lin-community/bytes.git"
 requested = "version:^0.3.6"
-rev = "bf436ccde73006ebed00090c78f492d3356d4c3d"
+rev = "7e4cebec936793ce7bd23e50f97a315efac9f86a"
 pkg = "lin-community/bytes"
-version = "0.3.9"
+version = "0.3.10"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -32,9 +32,9 @@ registry = "https://linlang-dev.github.io/packages"
 name = "json_schema"
 git = "https://github.com/lin-community/json-schema.git"
 requested = "version:>=0.1.0"
-rev = "1925a8140f16a9ef938183110420f672a930173b"
+rev = "ea6908995b5ca2f7def780913a21a42674e23cee"
 pkg = "lin-community/json-schema"
-version = "0.1.6"
+version = "0.1.7"
 registry = "https://linlang-dev.github.io/packages"
 deps = ["regex"]
 
@@ -51,18 +51,18 @@ registry = "https://linlang-dev.github.io/packages"
 name = "regex"
 git = "https://github.com/lin-community/regex.git"
 requested = "version:>=0.1.1"
-rev = "e2f3b45e48b2451ecabfa35971e969f2392bbc77"
+rev = "f5891f384c34a39db1172e13f79ad75121b0521a"
 pkg = "lin-community/regex"
-version = "0.1.7"
+version = "0.1.8"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
 name = "smart_http"
 git = "https://github.com/lin-community/smart-http.git"
 requested = "version:^0.2.0"
-rev = "716640114711da27dd5c6a24212b6b07be494aaf"
+rev = "795e48dfe471c9b2f6f058852355635bcc8a63a4"
 pkg = "lin-community/smart-http"
-version = "0.2.3"
+version = "0.2.4"
 registry = "https://linlang-dev.github.io/packages"
 deps = ["bytes", "smart_socket"]
 
@@ -70,9 +70,9 @@ deps = ["bytes", "smart_socket"]
 name = "smart_socket"
 git = "https://github.com/lin-community/smart-socket.git"
 requested = "version:>=0.2.6"
-rev = "b07cb5adc70e85a88730c32eeef9bf3fc8f060b3"
+rev = "df525afb119d4926b3bc5d25fd7af09b3a323168"
 pkg = "lin-community/smart-socket"
-version = "0.2.8"
+version = "0.2.9"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]

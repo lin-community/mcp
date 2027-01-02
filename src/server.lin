@@ -39,7 +39,7 @@ struct ServerCore {
 
 /// Sans-IO MCP server with explicit tool/resource/prompt registries and hard budgets.
 ///
-/// All registries and the session state are protected by an internal `Channel[Bool]`
+/// All registries and the session state are protected by an internal `McpLock`
 /// mutex, so concurrent `HandleMessage` calls are race-free. Handlers run while the
 /// server lock is held and must not call back into the same server instance.
 pub struct McpServer {

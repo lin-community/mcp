@@ -1,29 +1,66 @@
-//! Concurrency-safe mutex gate: a `Channel[Bool]` semaphore on threaded targets and a
-//! single-threaded no-op fallback elsewhere (never a hand-written atomic spinlock).
+//! Concurrency-safe mutex gate: lock-free uncontended atomic CAS with `Mutex` + `Channel[Unit]`
+//! FIFO handoff on threaded targets, and a single-threaded no-op fallback elsewhere.
+
+import core.atomic
+
+@When(BuildTarget.HAS_THREADS)
+struct McpLockWaiters {
+	waiters: List[Channel[Unit]]
+}
 
 @When(BuildTarget.HAS_THREADS)
 pub struct McpLock {
-	ch: Channel[Bool]
+	fast: ^atomic.I64
+	mu: Mutex[McpLockWaiters]
 }
 
 @When(BuildTarget.HAS_THREADS)
 def McpLock {
 	pub fun New() -> McpLock {
-		let ch: Channel[Bool] = Channel[Bool].New(1)
-		_ = ch.TrySend(true)
-		McpLock{ ch: ch }
+		McpLock{
+			fast: box atomic.I64.New(0)
+			mu: Mutex[McpLockWaiters].New(McpLockWaiters{ waiters: [] })
+		}
 	}
 
 	pub fun Lock(self) {
-		let ch = self.ch
-		_ = <-ch
+		if (*self.fast).CompareExchange(0, 1) {
+			return
+		}
+		let waitCh: ?Channel[Unit] = self.mu.With { w =>
+			if (*self.fast).Swap(2) == 0 {
+				return .None
+			}
+			let ch = Channel[Unit].New(1)
+			(*w).waiters.Push(ch)
+			.Some(ch)
+		}
+		if let .Some(ch) = waitCh {
+			_ = <-ch
+		}
 	}
 
 	pub fun Unlock(self) {
-		let ch = self.ch
-		match ch <- true {
-			.Ok(_) => .()
-			.Err(_) => .()
+		if (*self.fast).CompareExchange(1, 0) {
+			return
+		}
+		let nextCh: ?Channel[Unit] = self.mu.With { w =>
+			let n = (*w).waiters.Len()
+			if n == 0 {
+				(*self.fast).Store(0)
+				return .None
+			}
+			let ch = (*w).waiters[0]
+			var i: I64 = 1
+			for i < n {
+				(*w).waiters.Set(i - 1, (*w).waiters[i])
+				i += 1
+			}
+			_ = (*w).waiters.Pop()
+			.Some(ch)
+		}
+		if let .Some(ch) = nextCh {
+			_ = ch.TrySend(.())
 		}
 	}
 }

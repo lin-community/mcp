@@ -75,6 +75,9 @@ jobs:
       - name: Run tests
         run: lin test --no-cache -v .
 
+      - name: Run tests (opt speed)
+        run: lin test --no-cache --opt speed -v .
+
       - name: Race tests
         if: runner.os == 'Linux'
         run: lin test --no-cache --race -v .

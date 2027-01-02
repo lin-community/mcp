@@ -16,14 +16,14 @@
 - **Streamable HTTP / SSE 适配器**（`@file:When(BuildTarget.HAS_NET)`）：提供框架无关的 `HttpAdapter.Handle` 与可直接挂载 `std.http.Server` 的 `HttpAdapter.HandleStd`，也可通过 `HttpRequest` / `HttpResponse` 挂载到 `grove.web`。支持 `POST` JSON 响应、`Accept: text/event-stream` SSE `message` 事件、纯 notification 请求返回 `202 Accepted`、`OPTIONS`，以及严格状态码（非法 Origin `403`、路径 `404`、方法 `405`、超限 `413`、Content-Type `415`）。
 - **防 DNS rebinding**：任何携带 `Origin` 请求头的请求必须来自回环地址（`localhost`、`127.0.0.1`、`[::1]`，任意端口）或显式白名单（`HttpAdapterOptions.allowedOrigins`）。`Origin: null`、畸形 Origin 与外部 Origin 一律以 HTTP `403` 拒绝。
 - **`McpClient`**：Sans-IO 请求/通知构造器（`InitializeRequest`、`InitializedNotification`、`PingRequest`、`ListToolsRequest`、`CallToolRequest`、`ListResourcesRequest`、`ReadResourceRequest`、`ListPromptsRequest`、`GetPromptRequest`）、按类型化 `id`（字符串/整数/null）关联响应、在途请求上限，并分别暴露服务端请求与通知。
-- **并发安全**：服务端注册表、会话状态与客户端 pending 表在有线程目标上由 `Channel[Bool]` 信号量保护（无手写自旋锁）。`McpServer.HandleMessage` 可安全并发调用；`--race` 压测覆盖 4 协程 × 250 次全链路调用。
+- **并发安全**：服务端注册表、会话状态与客户端 pending 表在有线程目标上由 `McpLock`（无竞争原子 CAS 快路径 + `Mutex` / `Channel[Unit]` FIFO 移交，单线程目标自动降级为空操作）保护。`McpServer.HandleMessage` 可安全并发调用；`--race` 压测覆盖 4 协程 × 250 次全链路调用。
 - **纯 Lin**：零 `unsafe`、无 FFI、不手写 `pure` 字段；仅依赖注册表包 `lin-community/json-schema >=0.1.0`（传递依赖 `lin-community/regex 0.1.1`）。`0.1.3` 已迁移至 `std.json.{Value, ParseConfig}`、清零 `WARN005`，并消除了 JSON-RPC 解析中的重复 `Map.Has` + `Get` 查找。
 
 ## 安装
 
 ```toml
 [dependencies]
-mcp = { pkg = "lin-community/mcp", version = "0.1.3" }
+mcp = { pkg = "lin-community/mcp", version = "0.1.8" }
 ```
 
 要求 Lin `>=0.22.0`。
@@ -175,7 +175,7 @@ let smartAdapter = mcp.SmartMcpHttpAdapter.New(server)
 src/
   errors.lin              # McpErrorKind / McpError / JSON-RPC 错误码映射
   limits.lin              # 协议版本、McpLimits、ServerOptions、ClientOptions
-  lock.lin                # Channel[Bool] 互斥门控（多线程 / 单线程回退）
+  lock.lin                # McpLock（无竞争原子 CAS + Mutex/Channel[Unit] FIFO 移交 / 单线程回退）
   util.lin                # ASCII / 请求头 / Origin 名称与字节切片字符串辅助函数
   types.lin               # JSON-RPC id / 消息、Tool / Resource / Prompt 类型与 handler
   jsonrpc.lin             # Sans-IO JSON-RPC 2.0 严格解析器、批量处理、编码器
@@ -196,18 +196,19 @@ examples/
 
 ## 性能基线
 
-历史基线测于隔离官方 **Lin 0.20.2**（`aarch64-macos`），注册表依赖 `lin-community/json-schema 0.1.0`（及其 `regex 0.1.1`），早于 `0.1.3` 的 `std.json.{Value, ParseConfig}` 迁移与重复 `Map.Has` + `Get` 查找消除：
+使用官方 **Lin `0.22.0`**（`aarch64-macos`，`lin bench --opt speed --time 100ms --samples 3`，`mcp@0.1.8` + `json-schema@0.1.7` + `smart-http@0.2.4`）实测：
 
 ```bash
-lin bench . --samples 5 --time 200ms
+lin bench --opt speed --time 100ms --samples 3 .
 ```
 
-| 基准用例 | 中位数 | +/- | 均值 | 吞吐 | B/op | allocs/op |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `BenchDispatchPing` | 22.3 us | 8.3% | 21.6 us | - | 2.2 KB | 16 |
-| `BenchToolCallWithSchemaCheck` | 49.6 us | 5.3% | 49.1 us | - | 5.7 KB | 40 |
-| `BenchToolsList64` | 745.7 us | 9.2% | 709.1 us | - | 85.7 KB | 289 |
-| `BenchJsonRpcRoundTrip` | 56.3 us | 9.1% | 58.0 us | 1.6 MB/s | 7.7 KB | 47 |
+| 基准用例 | 中位数 | 吞吐 | B/op | allocs/op |
+| :--- | ---: | ---: | ---: | ---: |
+| `BenchDispatchPing` | `3.1 us` | — | `1.2 KB` | `9` |
+| `BenchToolCallWithSchemaCheck` | `7.2 us` | — | `2.9 KB` | `22` |
+| `BenchToolsList64` | `5.2 us` | — | `13.6 KB` | `9` |
+| `BenchJsonRpcRoundTrip` | `15.0 us` | `6.1 MB/s` | `7.0 KB` | `44` |
+| `BenchSmartMcpHttpAdapterServeHttp` | `4.3 us` | — | `1.2 KB` | `10` |
 
 **说明（如实测量，不跳过任何校验）**：每条调用路径均保留全部大小限制、严格 JSON 解析、会话门控、schema 校验与响应编码。`BenchToolCallWithSchemaCheck` 包含 JSON 解析、请求分发、已编译 `json-schema` 参数校验、handler 调用以及响应编码。`BenchToolsList64` 序列化 64 个工具描述（注册时已缓存预解析的 schema 值，因此 `tools/list` 不会重复解析 schema JSON）。每个基准在计时循环内轮转 8 组确定性请求样本，并通过 `b.Keep` 消费响应长度。
 
